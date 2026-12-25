@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hgunified-web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: hgunified-web
+  template:
+    metadata:
+      labels:
+        app: hgunified-web
+    spec:
+      containers:
+        - name: web
+          image: hgunified-web:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hgunified-web
+spec:
+  type: LoadBalancer
+  selector:
+    app: hgunified-web
+  ports:
+    - port: 80
+      targetPort: 80
