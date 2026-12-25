@@ -1,11 +1,24 @@
-FROM node:lts-alpine3.17
+# syntax=docker/dockerfile:1
 
-WORKDIR /usr/src/app
+FROM golang:1.24-alpine AS builder
+WORKDIR /src
 
-COPY package.json package-lock.json ./
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
 
-RUN npm ci
+COPY backend/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/mock ./cmd/mock
 
-COPY . .
+FROM alpine:3.21
+RUN adduser -D -H -u 10001 appuser
+WORKDIR /app
 
-CMD ["sh", "-c", "npm run db:deploy && npm run dev"]
+COPY --from=builder /out/api /app/api
+COPY --from=builder /out/mock /app/mock
+COPY contracts/openapi.yaml /app/contracts/openapi.yaml
+
+ENV OPENAPI_PATH=/app/contracts/openapi.yaml
+USER appuser
+
+EXPOSE 8080 50051
+ENTRYPOINT ["/app/api"]

@@ -1,0 +1,269 @@
+package httptransport
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/hgq287/hg-unified/backend/internal/domain"
+	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
+	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
+	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
+)
+
+// ReadinessCheck checks whether backing dependencies (like Postgres) are ready.
+type ReadinessCheck func(ctx context.Context) error
+
+type handlers struct {
+	auth        *authuc.Service
+	users       *useruc.Service
+	posts       *postuc.Service
+	readyCheck  ReadinessCheck
+	mode        string
+	openAPIPath string
+}
+
+func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"mode":   h.mode,
+		"time":   time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (h *handlers) readyz(w http.ResponseWriter, r *http.Request) {
+	if h.readyCheck != nil {
+		if err := h.readyCheck(r.Context()); err != nil {
+			writeError(w, r, apperr.Unavailable("Database is not ready.", err))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ready",
+		"mode":   h.mode,
+		"time":   time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (h *handlers) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
+	if h.openAPIPath == "" {
+		writeError(w, r, apperr.NotFound("OpenAPI file is not configured."))
+		return
+	}
+	data, err := os.ReadFile(h.openAPIPath)
+	if err != nil {
+		writeError(w, r, apperr.NotFound("OpenAPI file not found."))
+		return
+	}
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (h *handlers) signUp(w http.ResponseWriter, r *http.Request) {
+	var in authuc.SignUpInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.auth.SignUp(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusCreated, res)
+}
+
+func (h *handlers) signIn(w http.ResponseWriter, r *http.Request) {
+	var in authuc.SignInInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.auth.SignIn(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, res)
+}
+
+type refreshBody struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+func (h *handlers) refresh(w http.ResponseWriter, r *http.Request) {
+	var body refreshBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	res, err := h.auth.Refresh(r.Context(), body.RefreshToken)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, res)
+}
+
+func (h *handlers) signOut(w http.ResponseWriter, r *http.Request) {
+	var body refreshBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := h.auth.SignOut(r.Context(), body.RefreshToken); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handlers) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	res, err := h.auth.OAuthAuthorize(r.Context(), authuc.AuthorizeInput{
+		UserID:       UserIDFromContext(r.Context()),
+		ResponseType: q.Get("response_type"),
+		ClientID:     q.Get("client_id"),
+		RedirectURI:  q.Get("redirect_uri"),
+		Scope:        q.Get("scope"),
+		State:        q.Get("state"),
+	})
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, res)
+}
+
+func (h *handlers) oauthToken(w http.ResponseWriter, r *http.Request) {
+	var in authuc.OAuthTokenInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	pair, err := h.auth.OAuthToken(r.Context(), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pair)
+}
+
+func (h *handlers) getMe(w http.ResponseWriter, r *http.Request) {
+	user, err := h.users.GetProfile(r.Context(), UserIDFromContext(r.Context()))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, user)
+}
+
+func (h *handlers) updateMe(w http.ResponseWriter, r *http.Request) {
+	var in useruc.UpdateProfileInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	updated, err := h.users.UpdateProfile(r.Context(), UserIDFromContext(r.Context()), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, updated)
+}
+
+func (h *handlers) listPosts(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := domain.PostFilter{
+		Limit:  parseIntQuery(q.Get("limit"), 20),
+		Offset: parseIntQuery(q.Get("offset"), 0),
+		Search: q.Get("search"),
+	}
+	if rawPub := strings.TrimSpace(q.Get("published")); rawPub != "" {
+		b, err := strconv.ParseBool(rawPub)
+		if err != nil {
+			writeError(w, r, apperr.BadRequest("published must be true or false."))
+			return
+		}
+		filter.Published = &b
+	}
+
+	posts, total, err := h.posts.List(r.Context(), filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	writePaginated(w, posts, limit, offset, total)
+}
+
+func (h *handlers) createPost(w http.ResponseWriter, r *http.Request) {
+	var in postuc.CreateInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	created, err := h.posts.Create(r.Context(), UserIDFromContext(r.Context()), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusCreated, created)
+}
+
+func (h *handlers) getPost(w http.ResponseWriter, r *http.Request) {
+	p, err := h.posts.GetByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, p)
+}
+
+func (h *handlers) updatePost(w http.ResponseWriter, r *http.Request) {
+	var in postuc.UpdateInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	updated, err := h.posts.Update(r.Context(), UserIDFromContext(r.Context()), r.PathValue("id"), in)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, updated)
+}
+
+func (h *handlers) deletePost(w http.ResponseWriter, r *http.Request) {
+	if err := h.posts.Delete(r.Context(), UserIDFromContext(r.Context()), r.PathValue("id")); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func parseIntQuery(raw string, fallback int) int {
+	if strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return n
+}

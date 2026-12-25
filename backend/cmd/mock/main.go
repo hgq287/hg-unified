@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hgq287/hg-unified/backend/internal/platform/logger"
+	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
+	grpctransport "github.com/hgq287/hg-unified/backend/internal/transport/grpc"
+	httptransport "github.com/hgq287/hg-unified/backend/internal/transport/http"
+	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
+	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
+)
+
+func main() {
+	port := envOr("PORT", "8081")
+	grpcPort := envOr("GRPC_PORT", "50052")
+	openAPIPath := envOr("OPENAPI_PATH", "../contracts/openapi.yaml")
+	origins := strings.Split(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000"), ",")
+
+	log := logger.New("info", "development")
+
+	// Ephemeral RSA keys mean you can run the mock backend with zero key setup.
+	jwtManager, err := security.NewEphemeralJWTManager("hg-unified-mock", 30*time.Minute)
+	if err != nil {
+		log.Error("failed to generate mock jwt keys", "error", err)
+		os.Exit(1)
+	}
+
+	store, err := memory.NewSeededStore()
+	if err != nil {
+		log.Error("failed to seed mock store", "error", err)
+		os.Exit(1)
+	}
+
+	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtManager, 7*24*time.Hour)
+	userSvc := useruc.NewService(store)
+	postSvc := postuc.NewService(store.PostRepo())
+
+	router := httptransport.NewRouter(httptransport.RouterOptions{
+		Logger:             log,
+		JWT:                jwtManager,
+		AuthService:        authSvc,
+		UserService:        userSvc,
+		PostService:        postSvc,
+		AllowedOrigins:     origins,
+		RateLimitPerMinute: 600,
+		MockMode:           true,
+		OpenAPIPath:        openAPIPath,
+	})
+
+	httpServer := &http.Server{
+		Addr:              ":" + port,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	grpcServer := grpctransport.NewServer(jwtManager, postSvc)
+	grpcLis, err := net.Listen("tcp", ":"+grpcPort)
+	if err != nil {
+		log.Error("failed to listen for mock grpc", "port", grpcPort, "error", err)
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Printf("\nLocal fake Go backend is running (in-memory, remembers changes until stopped)\n")
+	fmt.Printf("  HTTP:  http://localhost:%s\n", port)
+	fmt.Printf("  gRPC:  localhost:%s\n", grpcPort)
+	fmt.Printf("  Demo login:   %s / %s\n", memory.DemoUserEmail, memory.DemoUserPassword)
+	fmt.Printf("  Second login: %s / %s\n", memory.SecondUserEmail, memory.SecondUserPass)
+	fmt.Printf("  OAuth client: %s / %s\n\n", memory.DemoClientID, memory.DemoClientSecret)
+
+	errCh := make(chan error, 2)
+	go func() {
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+	go func() {
+		if err := grpcServer.Serve(grpcLis); err != nil {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Info("stopping mock server")
+	case err := <-errCh:
+		log.Error("mock server error", "error", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	grpcServer.GracefulStop()
+	_ = httpServer.Shutdown(shutdownCtx)
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
