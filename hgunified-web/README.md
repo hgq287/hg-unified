@@ -1,29 +1,29 @@
-# hgunified-web
+# Web App (Vue 3 + TypeScript)
 
-A modern Vue-based web interface for dttool, providing intuitive access to file converters, color tools, API activity logs, quick notes, and beyond.
+Vue 3 + Vite + strict TypeScript + Tailwind CSS 4 + Pinia frontend for `hg-unified`.
 
-## Recommended IDE Setup
+## Quick start
 
-[VSCode](https://code.visualstudio.com/) + [Volar](https://marketplace.visualstudio.com/items?itemName=Vue.volar) (and disable Vetur).
+1. Install packages:
+   ```bash
+   npm install
+   ```
+2. Copy `.env.example` to `.env.local` (defaults to mock mode at `http://localhost:8081`).
+3. Run the dev server:
+   ```bash
+   npm run dev
+   ```
 
-## Customize configuration
+## Switching between real and mock API
 
-See [Vite Configuration Reference](https://vite.dev/config/).
+Edit `.env.local`:
+- **Local fake Go backend:** `VITE_API_MODE=mock` and `VITE_API_BASE_URL=http://localhost:8081`
+- **Real Go backend:** `VITE_API_MODE=real` and `VITE_API_BASE_URL=http://localhost:8080`
+- **Postman Mock Server:** `VITE_API_MODE=mock` and `VITE_API_BASE_URL=https://<your-mock-id>.mock.pstmn.io`
 
-## Project Setup
+## Scripts
 
-```sh
-yarn
-```
-
-### Compile and Hot-Reload for Development
-
-```sh
-yarn dev
-```
-
-### Compile and Minify for Production
-
-```sh
-yarn build
-```
+- `npm run dev` — Start Vite dev server on port 5173.
+- `npm run typecheck` — Run strict `vue-tsc --noEmit`.
+- `npm run test` — Run Vitest unit tests.
+- `npm run build` — Typecheck and build production bundle into `dist/`.

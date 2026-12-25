@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/hgq287/hg-unified/backend/internal/domain"
+	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
+	"github.com/hgq287/hg-unified/backend/internal/platform/postgres"
+	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
+	pgrepo "github.com/hgq287/hg-unified/backend/internal/repository/postgres"
+)
+
+func main() {
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dbURL == "" {
+		fmt.Fprintln(os.Stderr, "DATABASE_URL is required")
+		os.Exit(1)
+	}
+
+	clientSecret := strings.TrimSpace(os.Getenv("SEED_OAUTH_CLIENT_SECRET"))
+	if clientSecret == "" {
+		clientSecret = memory.DemoClientSecret
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := postgres.Connect(ctx, dbURL)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "connect postgres: %v\n", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := postgres.MigrateUp(ctx, pool); err != nil {
+		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
+		os.Exit(1)
+	}
+
+	userRepo := pgrepo.NewUserRepository(pool)
+	postRepo := pgrepo.NewPostRepository(pool)
+	oauthRepo := pgrepo.NewOAuthRepository(pool)
+
+	now := time.Now().UTC()
+	demoHash, err := security.HashPassword(memory.DemoUserPassword)
+	if err != nil {
+		panic(err)
+	}
+
+	demoUser := domain.User{
+		ID:           memory.DemoUserID,
+		Email:        memory.DemoUserEmail,
+		Name:         "Demo User",
+		PasswordHash: demoHash,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if _, err := userRepo.Create(ctx, demoUser); err != nil {
+		if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindConflict {
+			fmt.Fprintf(os.Stderr, "seed demo user: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	clientHash, err := security.HashPassword(clientSecret)
+	if err != nil {
+		panic(err)
+	}
+	if err := oauthRepo.UpsertClient(ctx, domain.OAuthClient{
+		ID:               "cccc1111-1111-4111-8111-111111111111",
+		ClientID:         memory.DemoClientID,
+		ClientSecretHash: clientHash,
+		Name:             "hg-unified Web Demo",
+		RedirectURIs:     []string{memory.DemoRedirectURI},
+		Grants:           []string{"password", "authorization_code", "refresh_token"},
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "seed oauth client: %v\n", err)
+		os.Exit(1)
+	}
+
+	existingPosts, total, err := postRepo.List(ctx, domain.PostFilter{Limit: 1, Offset: 0})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "check posts: %v\n", err)
+		os.Exit(1)
+	}
+	if total == 0 && len(existingPosts) == 0 {
+		_, err = postRepo.Create(ctx, domain.Post{
+			ID:        "aaaa1111-1111-4111-8111-111111111111",
+			Title:     "Welcome to hg-unified",
+			Content:   "Your Postgres database is seeded and ready.",
+			Published: true,
+			AuthorID:  memory.DemoUserID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "seed post: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	fmt.Println("Seed complete.")
+	fmt.Printf("  Demo user:    %s / %s\n", memory.DemoUserEmail, memory.DemoUserPassword)
+	fmt.Printf("  OAuth client: %s\n", memory.DemoClientID)
+}

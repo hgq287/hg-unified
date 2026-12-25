@@ -1,132 +1,49 @@
-# HGUnified: A flexible system that can grow with you
-**Less noise. More craft.**  
-A minimal, clean, and modern backend starter using **Express**, **TypeScript**, and **Prisma ORM**, built to scale from prototypes to production.
+# Backend (Go)
 
----
+Clean-architecture Go backend providing both REST and gRPC APIs, plus a stateful local mock server that runs without a database.
 
-## Architecture & Design Patterns
+## Folder layout
 
-This project follows **Clean Architecture** and **SOLID** principles to ensure professional-grade maintainability:
+- `cmd/api` — Real server backed by Postgres (REST on `:8080`, gRPC on `:50051`).
+- `cmd/mock` — Local fake server backed by an in-memory store (REST on `:8081`, gRPC on `:50052`). Remembers all changes while running.
+- `cmd/seed` — Seeds Postgres with a demo user, sample post, and OAuth client.
+- `internal/config` — Environment variable loader with startup validation.
+- `internal/domain` — Pure data models and repository interfaces (no framework imports).
+- `internal/usecase` — Business rules for `auth`, `user`, and `post`.
+- `internal/repository/postgres` — Postgres repositories using `pgx/v5`.
+- `internal/repository/memory` — Thread-safe in-memory repositories for `cmd/mock` and tests.
+- `internal/transport/http` — HTTP router, middleware, and JSON handlers.
+- `internal/transport/grpc` — `PostService` gRPC server and RS256 auth interceptors.
+- `internal/platform` — Shared helpers (logging, errors, Postgres pool/migrations, JWT, bcrypt).
+- `migrations` — Embedded SQL migrations.
 
-- **Modular Design**: Business logic is encapsulated into self-contained modules (e.g., `Auth`, `User`).
-- **Repository Pattern**: Database interactions are isolated from business logic using Prisma repositories, making the core logic database-agnostic.
-- **DTO (Data Transfer Objects)**: Strict input and output contracts (e.g., `RegisterRequestDto`, `UserProfileDto`) ensure data integrity and prevent sensitive field leakage (like passwords).
-- **Centralized Middleware**: Shared authentication logic (OAuth2 + JWT) is located in the `common` layer to eliminate circular dependencies between modules.
-
----
-
-## Table of Contents
-
-- [Usage](#-usage)
-- [Installation](#-installation)
-- [Database Setup](#-database-setup)
-- [Start the App](#-start-the-app)
-- [License](#-license)
-
----
-
-## Usage
-
-### 1. Clone the Repository
+## Quick start (no database needed)
 
 ```bash
-git clone git@github.com:hgq287/dt-node-hgqbe.git
-cd dt-node-hgqbe
+go run ./cmd/mock
 ```
 
-### 2. Install Dependencies
+Demo login: `demo@example.com` / `DemoPass123!`
+
+## Running with Postgres
+
+1. Generate local RS256 keys from the repo root:
+   ```bash
+   ./scripts/gen-keys.sh
+   ```
+2. Copy `.env.example` to `.env` and make sure Postgres is running.
+3. Start the API server (migrations run automatically when `AUTO_MIGRATE=true`):
+   ```bash
+   go run ./cmd/api
+   ```
+4. Optional: seed demo data:
+   ```bash
+   go run ./cmd/seed
+   ```
+
+## Tests
 
 ```bash
-npm install
-```
-
----
-
-## Database Setup
-
-Make sure you have **MySQL** running. Then run:
-
-```bash
-npx prisma migrate dev --name init
-```
-
----
-
-## Start the App
-
-- Using `npm`
-
-```bash
-npm run build 
-npm run prod
-```
-
-Or during development:
-
-```bash
-npm run dev
-```
-
-- Using `yarn`
-
-```bash
-yarn build
-yarn prod
-```
-
-Or during development:
-
-```bash
-yarn dev
-```
-
----
-
-## Deployment via Docker
-
-This section describes how to build, start, and manage the application's Docker containers.
-
-### Build and Start Containers
-
-Run the following command to build the images (if needed) and start all services in detached mode:
-
-```sh
-docker compose -f docker-compose.yml up --build -d
-```
-
-### Check Container Status
-
-To verify the container's state:
-
-```sh
-docker ps -a
-```
-
-
-This will list all containers, including those that have exited.
-
-### Start Services (if already built)
-
-If the containers have already been created (from a previous build), simply start them again with:
-
-```sh
-docker start $(docker ps -aq)
-```
-### Stop All Running Containers
-
-To stop all currently running containers:
-
-```sh
-docker stop $(docker ps -q)
-```
-
-
-## License
-
-This project is licensed under the MIT License.
-
-© 2025 [Hg Q.](https://hgq287.github.io)
-
-```
-MIT License – You are free to use, modify, and distribute this project with attribution.
+go vet ./...
+go test -race ./...
 ```

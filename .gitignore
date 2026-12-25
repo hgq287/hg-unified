@@ -1,0 +1,23 @@
+# Environment files (keep only .env.example)
+.env
+.env.*
+!.env.example
+
+# Private keys and certificates
+*.key
+*.pem
+backend/keys/
+
+# Dependencies and build outputs
+node_modules/
+dist/
+bin/
+coverage/
+.yarn/
+
+# OS and editor junk
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

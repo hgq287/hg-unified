@@ -1,0 +1,357 @@
+package memory
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hgq287/hg-unified/backend/internal/domain"
+	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
+	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+)
+
+// Demo credentials used by the stateful local mock server and tests.
+const (
+	DemoUserID       = "11111111-1111-4111-8111-111111111111"
+	DemoUserEmail    = "demo@example.com"
+	DemoUserPassword = "DemoPass123!"
+	SecondUserID     = "22222222-2222-4222-8222-222222222222"
+	SecondUserEmail  = "alex@example.com"
+	SecondUserPass   = "AlexPass123!"
+	DemoClientID     = "hg-web-demo"
+	DemoClientSecret = "demo-client-secret"
+	DemoRedirectURI  = "http://localhost:5173/oauth/callback"
+)
+
+// Store is a thread-safe in-memory store that implements all domain repositories.
+// It powers both unit/HTTP tests and the local fake Go backend (cmd/mock).
+type Store struct {
+	mu      sync.RWMutex
+	users   map[string]domain.User
+	posts   map[string]domain.Post
+	clients map[string]domain.OAuthClient
+	codes   map[string]domain.AuthCode
+	tokens  map[string]domain.RefreshToken
+}
+
+// NewStore creates an empty in-memory store.
+func NewStore() *Store {
+	return &Store{
+		users:   make(map[string]domain.User),
+		posts:   make(map[string]domain.Post),
+		clients: make(map[string]domain.OAuthClient),
+		codes:   make(map[string]domain.AuthCode),
+		tokens:  make(map[string]domain.RefreshToken),
+	}
+}
+
+// NewSeededStore creates an in-memory store preloaded with realistic demo data.
+func NewSeededStore() (*Store, error) {
+	s := NewStore()
+	now := time.Now().UTC()
+
+	demoHash, err := security.HashPassword(DemoUserPassword)
+	if err != nil {
+		return nil, err
+	}
+	alexHash, err := security.HashPassword(SecondUserPass)
+	if err != nil {
+		return nil, err
+	}
+	clientHash, err := security.HashPassword(DemoClientSecret)
+	if err != nil {
+		return nil, err
+	}
+
+	s.users[DemoUserID] = domain.User{
+		ID:           DemoUserID,
+		Email:        DemoUserEmail,
+		Name:         "Demo User",
+		PasswordHash: demoHash,
+		CreatedAt:    now.Add(-48 * time.Hour),
+		UpdatedAt:    now.Add(-48 * time.Hour),
+	}
+	s.users[SecondUserID] = domain.User{
+		ID:           SecondUserID,
+		Email:        SecondUserEmail,
+		Name:         "Alex Nguyen",
+		PasswordHash: alexHash,
+		CreatedAt:    now.Add(-24 * time.Hour),
+		UpdatedAt:    now.Add(-24 * time.Hour),
+	}
+
+	seedPosts := []domain.Post{
+		{
+			ID:        "aaaa1111-1111-4111-8111-111111111111",
+			Title:     "Welcome to hg-unified",
+			Content:   "This starter project pairs a clean Go backend with a Vue 3 TypeScript web app. Changes you make in mock mode stay in memory while the server runs.",
+			Published: true,
+			AuthorID:  DemoUserID,
+			CreatedAt: now.Add(-6 * time.Hour),
+			UpdatedAt: now.Add(-6 * time.Hour),
+		},
+		{
+			ID:        "aaaa2222-2222-4222-8222-222222222222",
+			Title:     "How clean architecture keeps code simple",
+			Content:   "Domain models and business rules never import HTTP, gRPC, or SQL packages. That makes it easy to swap Postgres for an in-memory mock.",
+			Published: true,
+			AuthorID:  DemoUserID,
+			CreatedAt: now.Add(-4 * time.Hour),
+			UpdatedAt: now.Add(-4 * time.Hour),
+		},
+		{
+			ID:        "aaaa3333-3333-4333-8333-333333333333",
+			Title:     "Draft: Notes for our next release",
+			Content:   "Working checklist: add more endpoints, review Postman mock examples, and connect CI checks.",
+			Published: false,
+			AuthorID:  DemoUserID,
+			CreatedAt: now.Add(-2 * time.Hour),
+			UpdatedAt: now.Add(-2 * time.Hour),
+		},
+		{
+			ID:        "aaaa4444-4444-4444-8444-444444444444",
+			Title:     "Streaming posts with gRPC",
+			Content:   "PostService uses the exact same post use case as REST, so validation and ownership rules stay in one place.",
+			Published: true,
+			AuthorID:  SecondUserID,
+			CreatedAt: now.Add(-1 * time.Hour),
+			UpdatedAt: now.Add(-1 * time.Hour),
+		},
+	}
+	for _, p := range seedPosts {
+		s.posts[p.ID] = p
+	}
+
+	s.clients[DemoClientID] = domain.OAuthClient{
+		ID:               "cccc1111-1111-4111-8111-111111111111",
+		ClientID:         DemoClientID,
+		ClientSecretHash: clientHash,
+		Name:             "hg-unified Web Demo",
+		RedirectURIs:     []string{DemoRedirectURI},
+		Grants:           []string{"password", "authorization_code", "refresh_token"},
+		CreatedAt:        now.Add(-48 * time.Hour),
+		UpdatedAt:        now.Add(-48 * time.Hour),
+	}
+
+	return s, nil
+}
+
+// --- UserRepository ---
+
+func (s *Store) Create(_ context.Context, u domain.User) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.users {
+		if existing.Email == u.Email {
+			return domain.User{}, apperr.Conflict("This email address is already registered.")
+		}
+	}
+	s.users[u.ID] = u
+	return u, nil
+}
+
+func (s *Store) FindByID(_ context.Context, id string) (domain.User, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.users[id]
+	if !ok {
+		return domain.User{}, apperr.NotFound("User not found.")
+	}
+	return u, nil
+}
+
+func (s *Store) FindByEmail(_ context.Context, email string) (domain.User, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.users {
+		if u.Email == email {
+			return u, nil
+		}
+	}
+	return domain.User{}, apperr.NotFound("User not found.")
+}
+
+func (s *Store) Update(_ context.Context, u domain.User) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.users[u.ID]; !ok {
+		return domain.User{}, apperr.NotFound("User not found.")
+	}
+	for _, existing := range s.users {
+		if existing.ID != u.ID && existing.Email == u.Email {
+			return domain.User{}, apperr.Conflict("This email address is already used by another account.")
+		}
+	}
+	s.users[u.ID] = u
+	return u, nil
+}
+
+// --- PostRepository ---
+
+// PostRepo returns a domain.PostRepository view over this store.
+func (s *Store) PostRepo() domain.PostRepository { return &postRepo{s: s} }
+
+// OAuthRepo returns a domain.OAuthRepository view over this store.
+func (s *Store) OAuthRepo() domain.OAuthRepository { return &oauthRepo{s: s} }
+
+// TokenRepo returns a domain.RefreshTokenRepository view over this store.
+func (s *Store) TokenRepo() domain.RefreshTokenRepository { return &tokenRepo{s: s} }
+
+type postRepo struct{ s *Store }
+
+func (r *postRepo) Create(_ context.Context, p domain.Post) (domain.Post, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.s.posts[p.ID] = p
+	return p, nil
+}
+
+func (r *postRepo) FindByID(_ context.Context, id string) (domain.Post, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	p, ok := r.s.posts[id]
+	if !ok {
+		return domain.Post{}, apperr.NotFound("Post not found.")
+	}
+	return p, nil
+}
+
+func (r *postRepo) List(_ context.Context, filter domain.PostFilter) ([]domain.Post, int, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+
+	searchLower := strings.ToLower(filter.Search)
+	matched := make([]domain.Post, 0, len(r.s.posts))
+	for _, p := range r.s.posts {
+		if filter.Published != nil && p.Published != *filter.Published {
+			continue
+		}
+		if searchLower != "" {
+			if !strings.Contains(strings.ToLower(p.Title), searchLower) &&
+				!strings.Contains(strings.ToLower(p.Content), searchLower) {
+				continue
+			}
+		}
+		matched = append(matched, p)
+	}
+
+	sort.Slice(matched, func(i, j int) bool {
+		return matched[i].CreatedAt.After(matched[j].CreatedAt)
+	})
+
+	total := len(matched)
+	if filter.Offset >= total {
+		return []domain.Post{}, total, nil
+	}
+	end := filter.Offset + filter.Limit
+	if end > total {
+		end = total
+	}
+	return matched[filter.Offset:end], total, nil
+}
+
+func (r *postRepo) Update(_ context.Context, p domain.Post) (domain.Post, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if _, ok := r.s.posts[p.ID]; !ok {
+		return domain.Post{}, apperr.NotFound("Post not found.")
+	}
+	r.s.posts[p.ID] = p
+	return p, nil
+}
+
+func (r *postRepo) Delete(_ context.Context, id string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if _, ok := r.s.posts[id]; !ok {
+		return apperr.NotFound("Post not found.")
+	}
+	delete(r.s.posts, id)
+	return nil
+}
+
+type oauthRepo struct{ s *Store }
+
+func (r *oauthRepo) FindClientByClientID(_ context.Context, clientID string) (domain.OAuthClient, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	c, ok := r.s.clients[clientID]
+	if !ok {
+		return domain.OAuthClient{}, apperr.NotFound("OAuth client not found.")
+	}
+	return c, nil
+}
+
+func (r *oauthRepo) UpsertClient(_ context.Context, c domain.OAuthClient) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.s.clients[c.ClientID] = c
+	return nil
+}
+
+func (r *oauthRepo) SaveAuthCode(_ context.Context, code domain.AuthCode) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.s.codes[code.CodeHash] = code
+	return nil
+}
+
+func (r *oauthRepo) ConsumeAuthCode(_ context.Context, codeHash string) (domain.AuthCode, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	code, ok := r.s.codes[codeHash]
+	if !ok || code.UsedAt != nil {
+		return domain.AuthCode{}, apperr.NotFound("Authorization code not found or already used.")
+	}
+	now := time.Now().UTC()
+	code.UsedAt = &now
+	r.s.codes[codeHash] = code
+	return code, nil
+}
+
+type tokenRepo struct{ s *Store }
+
+func (r *tokenRepo) Save(_ context.Context, t domain.RefreshToken) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.s.tokens[t.TokenHash] = t
+	return nil
+}
+
+func (r *tokenRepo) FindByHash(_ context.Context, tokenHash string) (domain.RefreshToken, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	t, ok := r.s.tokens[tokenHash]
+	if !ok {
+		return domain.RefreshToken{}, apperr.NotFound("Refresh token not found.")
+	}
+	return t, nil
+}
+
+func (r *tokenRepo) RevokeByHash(_ context.Context, tokenHash string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	t, ok := r.s.tokens[tokenHash]
+	if !ok || t.RevokedAt != nil {
+		return apperr.NotFound("Refresh token not found.")
+	}
+	now := time.Now().UTC()
+	t.RevokedAt = &now
+	r.s.tokens[tokenHash] = t
+	return nil
+}
+
+func (r *tokenRepo) RevokeAllForUser(_ context.Context, userID string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	now := time.Now().UTC()
+	for hash, t := range r.s.tokens {
+		if t.UserID == userID && t.RevokedAt == nil {
+			t.RevokedAt = &now
+			r.s.tokens[hash] = t
+		}
+	}
+	return nil
+}

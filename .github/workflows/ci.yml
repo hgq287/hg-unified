@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: backend/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build ./cmd/api ./cmd/mock ./cmd/seed
+
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate OpenAPI YAML and Postman JSON
+        run: |
+          python3 -c "import yaml; spec = yaml.safe_load(open('contracts/openapi.yaml')); assert spec['openapi'].startswith('3.1')"
+          python3 -c "import json, glob; [json.load(open(p)) for p in glob.glob('mocks/postman/**/*.json', recursive=True)]"
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hgunified-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hgunified-web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
