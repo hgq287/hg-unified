@@ -15,6 +15,7 @@ import (
 // AccessClaims are the JWT claims stored inside RS256 access tokens.
 type AccessClaims struct {
 	Email string `json:"email"`
+	Role  string `json:"role"`
 	jwt.RegisteredClaims
 }
 
@@ -68,11 +69,15 @@ func NewEphemeralJWTManager(issuer string, accessTTL time.Duration) (*JWTManager
 	}, nil
 }
 
-// SignAccessToken creates a signed RS256 access token for the given user.
-func (m *JWTManager) SignAccessToken(userID, email string) (string, int, error) {
+// SignAccessToken creates a signed RS256 access token for the given user and role.
+func (m *JWTManager) SignAccessToken(userID, email, role string) (string, int, error) {
+	if strings.TrimSpace(role) == "" {
+		role = "member"
+	}
 	now := time.Now().UTC()
 	claims := AccessClaims{
 		Email: email,
+		Role:  role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    m.issuer,
 			Subject:   userID,
@@ -103,6 +108,9 @@ func (m *JWTManager) VerifyAccessToken(raw string) (*AccessClaims, error) {
 	claims, ok := parsed.Claims.(*AccessClaims)
 	if !ok || !parsed.Valid || claims.Subject == "" {
 		return nil, errors.New("invalid token claims")
+	}
+	if strings.TrimSpace(claims.Role) == "" {
+		claims.Role = "member"
 	}
 	return claims, nil
 }

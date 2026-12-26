@@ -2,14 +2,32 @@ package domain
 
 import "time"
 
+// Supported user roles for role-based access control (RBAC).
+const (
+	RoleAdmin  = "admin"
+	RoleMember = "member"
+)
+
+// IsValidRole reports whether role is one of the allowed user roles.
+func IsValidRole(role string) bool {
+	return role == RoleAdmin || role == RoleMember
+}
+
 // User represents a registered account.
 type User struct {
 	ID           string    `json:"id"`
 	Email        string    `json:"email"`
 	Name         string    `json:"name"`
+	Role         string    `json:"role"`
 	PasswordHash string    `json:"-"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// UserFilter holds pagination options for listing users.
+type UserFilter struct {
+	Limit  int
+	Offset int
 }
 
 // Post represents a content item authored by a user.
@@ -29,6 +47,53 @@ type PostFilter struct {
 	Offset    int
 	Published *bool
 	Search    string
+}
+
+// AuditLog records an important security or data change event.
+type AuditLog struct {
+	ID         string         `json:"id"`
+	ActorID    string         `json:"actor_id"`
+	Action     string         `json:"action"`
+	TargetType string         `json:"target_type"`
+	TargetID   string         `json:"target_id"`
+	RequestID  string         `json:"request_id"`
+	IPAddress  string         `json:"ip_address"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
+	CreatedAt  time.Time      `json:"created_at"`
+}
+
+// AuditLogFilter holds query options for listing audit logs.
+type AuditLogFilter struct {
+	Limit   int
+	Offset  int
+	Action  string
+	ActorID string
+}
+
+// JobStatus tracks the lifecycle state of a background job.
+type JobStatus string
+
+const (
+	JobStatusPending    JobStatus = "pending"
+	JobStatusProcessing JobStatus = "processing"
+	JobStatusCompleted  JobStatus = "completed"
+	JobStatusFailed     JobStatus = "failed"
+)
+
+// Job represents an asynchronous unit of work handled by cmd/worker.
+type Job struct {
+	ID          string
+	Kind        string
+	Payload     []byte
+	Status      JobStatus
+	Attempts    int
+	MaxAttempts int
+	LastError   string
+	RunAt       time.Time
+	LockedAt    *time.Time
+	CompletedAt *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // OAuthClient represents a registered OAuth 2.0 client application.

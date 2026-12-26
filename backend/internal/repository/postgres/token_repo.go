@@ -71,3 +71,13 @@ WHERE user_id = $1 AND revoked_at IS NULL`, userID, time.Now().UTC())
 	}
 	return nil
 }
+
+func (r *RefreshTokenRepository) DeleteExpired(ctx context.Context, now time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `
+DELETE FROM refresh_tokens
+WHERE expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, now)
+	if err != nil {
+		return 0, apperr.Internal("Could not clean up expired refresh tokens.", err)
+	}
+	return tag.RowsAffected(), nil
+}

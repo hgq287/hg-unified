@@ -42,7 +42,7 @@ func (s *PostServer) CreatePost(ctx context.Context, req *postsv1.CreatePostRequ
 func (s *PostServer) UpdatePost(ctx context.Context, req *postsv1.UpdatePostRequest) (*postsv1.UpdatePostResponse, error) {
 	title := req.GetTitle()
 	content := req.GetContent()
-	updated, err := s.posts.Update(ctx, UserIDFromContext(ctx), req.GetId(), postuc.UpdateInput{
+	updated, err := s.posts.Update(ctx, UserIDFromContext(ctx), UserRoleFromContext(ctx), req.GetId(), postuc.UpdateInput{
 		Title:   &title,
 		Content: &content,
 	})

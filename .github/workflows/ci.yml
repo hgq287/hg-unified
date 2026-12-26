@@ -19,7 +19,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - run: go vet ./...
       - run: go test -race ./...
-      - run: go build ./cmd/api ./cmd/mock ./cmd/seed
+      - run: go build ./cmd/api ./cmd/mock ./cmd/seed ./cmd/worker
 
   contracts:
     runs-on: ubuntu-latest

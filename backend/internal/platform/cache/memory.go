@@ -1,0 +1,108 @@
+package cache
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+type cacheEntry struct {
+	value     []byte
+	expiresAt time.Time
+}
+
+type rateWindow struct {
+	count   int
+	resetAt time.Time
+}
+
+// MemoryStore is a thread-safe in-memory cache and rate limiter used when REDIS_URL is empty.
+type MemoryStore struct {
+	mu      sync.Mutex
+	items   map[string]cacheEntry
+	windows map[string]*rateWindow
+	nowFunc func() time.Time
+}
+
+// NewMemoryStore creates a new in-memory cache and rate limit store.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{
+		items:   make(map[string]cacheEntry),
+		windows: make(map[string]*rateWindow),
+		nowFunc: time.Now,
+	}
+}
+
+func (s *MemoryStore) Get(_ context.Context, key string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.items[key]
+	if !ok {
+		return nil, ErrCacheMiss
+	}
+	if !entry.expiresAt.IsZero() && s.nowFunc().After(entry.expiresAt) {
+		delete(s.items, key)
+		return nil, ErrCacheMiss
+	}
+	out := make([]byte, len(entry.value))
+	copy(out, entry.value)
+	return out, nil
+}
+
+func (s *MemoryStore) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cp := make([]byte, len(value))
+	copy(cp, value)
+	var exp time.Time
+	if ttl > 0 {
+		exp = s.nowFunc().Add(ttl)
+	}
+	s.items[key] = cacheEntry{value: cp, expiresAt: exp}
+	return nil
+}
+
+func (s *MemoryStore) Delete(_ context.Context, keys ...string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, key := range keys {
+		delete(s.items, key)
+	}
+	return nil
+}
+
+func (s *MemoryStore) AllowRateLimit(_ context.Context, key string, limit int, window time.Duration) (bool, int, time.Duration, error) {
+	if limit <= 0 || window <= 0 {
+		return true, 0, 0, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.nowFunc()
+	w, ok := s.windows[key]
+	if !ok || !now.Before(w.resetAt) {
+		w = &rateWindow{count: 0, resetAt: now.Add(window)}
+		s.windows[key] = w
+	}
+
+	w.count++
+	if w.count > limit {
+		retryAfter := time.Until(w.resetAt)
+		if !s.nowFunc().Equal(time.Now()) {
+			retryAfter = w.resetAt.Sub(now)
+		}
+		if retryAfter < 0 {
+			retryAfter = 0
+		}
+		return false, 0, retryAfter, nil
+	}
+	return true, limit - w.count, 0, nil
+}
+
+func (s *MemoryStore) Close() error {
+	return nil
+}
