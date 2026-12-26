@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// OAuthRepository stores OAuth clients and single-use auth codes in Postgres.
+// OAuthRepository stores OAuth clients and authorization codes in Postgres.
 type OAuthRepository struct {
 	pool *pgxpool.Pool
 }
@@ -84,4 +84,14 @@ RETURNING code_hash, client_id, user_id, redirect_uri, scope, expires_at, used_a
 		return domain.AuthCode{}, apperr.Internal("Could not consume authorization code.", err)
 	}
 	return out, nil
+}
+
+func (r *OAuthRepository) DeleteExpiredAuthCodes(ctx context.Context, now time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `
+DELETE FROM oauth_auth_codes
+WHERE expires_at < $1 OR used_at IS NOT NULL`, now)
+	if err != nil {
+		return 0, apperr.Internal("Could not clean up expired authorization codes.", err)
+	}
+	return tag.RowsAffected(), nil
 }

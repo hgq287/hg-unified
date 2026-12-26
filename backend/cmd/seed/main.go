@@ -21,7 +21,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "DATABASE_URL is required")
 		os.Exit(1)
 	}
-
 	clientSecret := strings.TrimSpace(os.Getenv("SEED_OAUTH_CLIENT_SECRET"))
 	if clientSecret == "" {
 		clientSecret = memory.DemoClientSecret
@@ -38,7 +37,7 @@ func main() {
 	defer pool.Close()
 
 	if err := postgres.MigrateUp(ctx, pool); err != nil {
-		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
+		fmt.Fprintf(os.Stderr, "run migrations: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -47,23 +46,42 @@ func main() {
 	oauthRepo := pgrepo.NewOAuthRepository(pool)
 
 	now := time.Now().UTC()
+	adminHash, err := security.HashPassword(memory.AdminUserPassword)
+	if err != nil {
+		panic(err)
+	}
 	demoHash, err := security.HashPassword(memory.DemoUserPassword)
 	if err != nil {
 		panic(err)
 	}
 
-	demoUser := domain.User{
-		ID:           memory.DemoUserID,
-		Email:        memory.DemoUserEmail,
-		Name:         "Demo User",
-		PasswordHash: demoHash,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+	seedUsers := []domain.User{
+		{
+			ID:           memory.AdminUserID,
+			Email:        memory.AdminUserEmail,
+			Name:         "Admin User",
+			Role:         domain.RoleAdmin,
+			PasswordHash: adminHash,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			ID:           memory.DemoUserID,
+			Email:        memory.DemoUserEmail,
+			Name:         "Demo User",
+			Role:         domain.RoleMember,
+			PasswordHash: demoHash,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
 	}
-	if _, err := userRepo.Create(ctx, demoUser); err != nil {
-		if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindConflict {
-			fmt.Fprintf(os.Stderr, "seed demo user: %v\n", err)
-			os.Exit(1)
+
+	for _, u := range seedUsers {
+		if _, err := userRepo.Create(ctx, u); err != nil {
+			if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindConflict {
+				fmt.Fprintf(os.Stderr, "seed user %s: %v\n", u.Email, err)
+				os.Exit(1)
+			}
 		}
 	}
 
@@ -107,6 +125,7 @@ func main() {
 	}
 
 	fmt.Println("Seed complete.")
-	fmt.Printf("  Demo user:    %s / %s\n", memory.DemoUserEmail, memory.DemoUserPassword)
+	fmt.Printf("  Admin user:   %s / %s (role: admin)\n", memory.AdminUserEmail, memory.AdminUserPassword)
+	fmt.Printf("  Member user:  %s / %s (role: member)\n", memory.DemoUserEmail, memory.DemoUserPassword)
 	fmt.Printf("  OAuth client: %s\n", memory.DemoClientID)
 }

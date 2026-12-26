@@ -4,8 +4,12 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
+	"github.com/hgq287/hg-unified/backend/internal/platform/cache"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
+	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
@@ -18,6 +22,9 @@ type RouterOptions struct {
 	AuthService        *authuc.Service
 	UserService        *useruc.Service
 	PostService        *postuc.Service
+	AuditService       *audituc.Service
+	CacheStore         cache.Store
+	Metrics            *telemetry.Metrics
 	ReadyCheck         ReadinessCheck
 	AllowedOrigins     []string
 	RateLimitPerMinute int
@@ -32,10 +39,16 @@ func NewRouter(opts RouterOptions) http.Handler {
 		mode = "mock"
 	}
 
+	metrics := opts.Metrics
+	if metrics == nil {
+		metrics = telemetry.NewMetrics()
+	}
+
 	h := &handlers{
 		auth:        opts.AuthService,
 		users:       opts.UserService,
 		posts:       opts.PostService,
+		audit:       opts.AuditService,
 		readyCheck:  opts.ReadyCheck,
 		mode:        mode,
 		openAPIPath: opts.OpenAPIPath,
@@ -43,9 +56,10 @@ func NewRouter(opts RouterOptions) http.Handler {
 
 	mux := http.NewServeMux()
 
-	// Health & docs
+	// Health, metrics & docs
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /readyz", h.readyz)
+	mux.Handle("GET /metrics", metrics.Handler())
 	mux.HandleFunc("GET /openapi.yaml", h.serveOpenAPI)
 
 	// Auth
@@ -69,6 +83,11 @@ func NewRouter(opts RouterOptions) http.Handler {
 	mux.HandleFunc("PUT /v1/posts/{id}", requireAuth(opts.JWT, h.updatePost))
 	mux.HandleFunc("DELETE /v1/posts/{id}", requireAuth(opts.JWT, h.deletePost))
 
+	// Admin (RBAC: admin role required)
+	mux.HandleFunc("GET /v1/admin/users", requireAuth(opts.JWT, RequireRole(h.adminListUsers, domain.RoleAdmin)))
+	mux.HandleFunc("PATCH /v1/admin/users/{id}/role", requireAuth(opts.JWT, RequireRole(h.adminUpdateUserRole, domain.RoleAdmin)))
+	mux.HandleFunc("GET /v1/admin/audit-logs", requireAuth(opts.JWT, RequireRole(h.adminListAuditLogs, domain.RoleAdmin)))
+
 	// JSON fallback for unknown paths
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apperr.NotFound("Endpoint not found."))
@@ -78,13 +97,15 @@ func NewRouter(opts RouterOptions) http.Handler {
 	if opts.MockMode {
 		handler = mockControlMiddleware(handler)
 	}
-	handler = rateLimitMiddleware(opts.RateLimitPerMinute)(handler)
+	handler = rateLimitMiddleware(opts.RateLimitPerMinute, opts.CacheStore)(handler)
 	handler = corsMiddleware(opts.AllowedOrigins)(handler)
 	handler = securityHeadersMiddleware(handler)
+	handler = metricsMiddleware(metrics)(handler)
 	if opts.Logger != nil {
 		handler = loggingMiddleware(opts.Logger)(handler)
 		handler = recoverMiddleware(opts.Logger)(handler)
 	}
+	handler = tracingMiddleware(handler)
 	handler = requestIDMiddleware(handler)
 	return handler
 }

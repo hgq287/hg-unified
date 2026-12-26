@@ -2,22 +2,34 @@ package httptransport_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hgq287/hg-unified/backend/internal/domain"
+	"github.com/hgq287/hg-unified/backend/internal/platform/cache"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
 	httptransport "github.com/hgq287/hg-unified/backend/internal/transport/http"
+	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 )
 
-func newTestRouter(t *testing.T, mockMode bool) http.Handler {
+func newTestRouter(t *testing.T, mockMode bool, rateLimit int) http.Handler {
 	t.Helper()
+	shutdown, err := telemetry.InitTracing(context.Background(), true, "test-http", "")
+	if err != nil {
+		t.Fatalf("init tracing: %v", err)
+	}
+	t.Cleanup(func() { _ = shutdown(context.Background()) })
+
 	store, err := memory.NewSeededStore()
 	if err != nil {
 		t.Fatalf("seed store: %v", err)
@@ -26,13 +38,24 @@ func newTestRouter(t *testing.T, mockMode bool) http.Handler {
 	if err != nil {
 		t.Fatalf("jwt: %v", err)
 	}
+	cacheStore := cache.NewMemoryStore()
+	auditSvc := audituc.NewService(store.AuditRepo(), nil)
+	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwt, 24*time.Hour).
+		WithAudit(auditSvc).
+		WithJobs(store.JobRepo())
+	userSvc := useruc.NewService(store).WithAudit(auditSvc)
+	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc).WithCache(cacheStore)
+
 	return httptransport.NewRouter(httptransport.RouterOptions{
 		JWT:                jwt,
-		AuthService:        authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwt, 24*time.Hour),
-		UserService:        useruc.NewService(store),
-		PostService:        postuc.NewService(store.PostRepo()),
+		AuthService:        authSvc,
+		UserService:        userSvc,
+		PostService:        postSvc,
+		AuditService:       auditSvc,
+		CacheStore:         cacheStore,
+		Metrics:            telemetry.NewMetrics(),
 		AllowedOrigins:     []string{"http://localhost:5173"},
-		RateLimitPerMinute: 1000,
+		RateLimitPerMinute: rateLimit,
 		MockMode:           mockMode,
 	})
 }
@@ -55,26 +78,16 @@ func doJSON(t *testing.T, h http.Handler, method, path string, body any, headers
 	return rec
 }
 
-func TestFullHTTPFlow(t *testing.T) {
-	router := newTestRouter(t, true)
-
-	// 1. Health & readiness
-	if rec := doJSON(t, router, http.MethodGet, "/healthz", nil, nil); rec.Code != http.StatusOK {
-		t.Fatalf("healthz expected 200, got %d", rec.Code)
-	}
-	if rec := doJSON(t, router, http.MethodGet, "/readyz", nil, nil); rec.Code != http.StatusOK {
-		t.Fatalf("readyz expected 200, got %d", rec.Code)
-	}
-
-	// 2. Sign in as demo user
-	signInRec := doJSON(t, router, http.MethodPost, "/v1/auth/signin", map[string]string{
-		"email":    memory.DemoUserEmail,
-		"password": memory.DemoUserPassword,
+func signInHelper(t *testing.T, router http.Handler, email, password string) (string, string) {
+	t.Helper()
+	rec := doJSON(t, router, http.MethodPost, "/v1/auth/signin", map[string]string{
+		"email":    email,
+		"password": password,
 	}, nil)
-	if signInRec.Code != http.StatusOK {
-		t.Fatalf("signin expected 200, got %d: %s", signInRec.Code, signInRec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("signin %s expected 200, got %d: %s", email, rec.Code, rec.Body.String())
 	}
-	var authResp struct {
+	var resp struct {
 		Data struct {
 			Tokens struct {
 				AccessToken  string `json:"access_token"`
@@ -82,12 +95,32 @@ func TestFullHTTPFlow(t *testing.T) {
 			} `json:"tokens"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(signInRec.Body.Bytes(), &authResp); err != nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode signin: %v", err)
 	}
-	authHeader := map[string]string{"Authorization": "Bearer " + authResp.Data.Tokens.AccessToken}
+	return resp.Data.Tokens.AccessToken, resp.Data.Tokens.RefreshToken
+}
 
-	// 3. GET & PUT /v1/users/me (previously broken in old Express backend!)
+func TestFullHTTPFlow(t *testing.T) {
+	router := newTestRouter(t, true, 1000)
+
+	// 1. Health & readiness + X-Trace-Id header
+	healthRec := doJSON(t, router, http.MethodGet, "/healthz", nil, nil)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("healthz expected 200, got %d", healthRec.Code)
+	}
+	if healthRec.Header().Get("X-Trace-Id") == "" {
+		t.Fatal("expected X-Trace-Id response header on /healthz")
+	}
+	if rec := doJSON(t, router, http.MethodGet, "/readyz", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("readyz expected 200, got %d", rec.Code)
+	}
+
+	// 2. Sign in as demo user (member)
+	accessToken, _ := signInHelper(t, router, memory.DemoUserEmail, memory.DemoUserPassword)
+	authHeader := map[string]string{"Authorization": "Bearer " + accessToken}
+
+	// 3. GET & PUT /v1/users/me
 	if rec := doJSON(t, router, http.MethodGet, "/v1/users/me", nil, authHeader); rec.Code != http.StatusOK {
 		t.Fatalf("get me expected 200, got %d", rec.Code)
 	}
@@ -166,5 +199,99 @@ func TestFullHTTPFlow(t *testing.T) {
 	delRec := doJSON(t, router, http.MethodDelete, "/v1/posts/"+postResp.Data.ID, nil, authHeader)
 	if delRec.Code != http.StatusNoContent {
 		t.Fatalf("delete expected 204, got %d", delRec.Code)
+	}
+
+	// 9. Prometheus /metrics exposes http_requests_total
+	metricsRec := doJSON(t, router, http.MethodGet, "/metrics", nil, nil)
+	if metricsRec.Code != http.StatusOK {
+		t.Fatalf("metrics expected 200, got %d", metricsRec.Code)
+	}
+	if !strings.Contains(metricsRec.Body.String(), "http_requests_total") {
+		t.Fatalf("expected http_requests_total in /metrics output")
+	}
+}
+
+func TestRBACAndAuditLogs(t *testing.T) {
+	router := newTestRouter(t, false, 1000)
+
+	memberToken, memberRefresh := signInHelper(t, router, memory.DemoUserEmail, memory.DemoUserPassword)
+	adminToken, _ := signInHelper(t, router, memory.AdminUserEmail, memory.AdminUserPassword)
+
+	memberHeader := map[string]string{"Authorization": "Bearer " + memberToken}
+	adminHeader := map[string]string{"Authorization": "Bearer " + adminToken}
+
+	// Member is blocked (403) from all admin endpoints
+	if rec := doJSON(t, router, http.MethodGet, "/v1/admin/users", nil, memberHeader); rec.Code != http.StatusForbidden {
+		t.Fatalf("member GET /v1/admin/users expected 403, got %d", rec.Code)
+	}
+	if rec := doJSON(t, router, http.MethodPatch, "/v1/admin/users/"+memory.SecondUserID+"/role", map[string]string{"role": domain.RoleAdmin}, memberHeader); rec.Code != http.StatusForbidden {
+		t.Fatalf("member PATCH role expected 403, got %d", rec.Code)
+	}
+	if rec := doJSON(t, router, http.MethodGet, "/v1/admin/audit-logs", nil, memberHeader); rec.Code != http.StatusForbidden {
+		t.Fatalf("member GET audit-logs expected 403, got %d", rec.Code)
+	}
+
+	// Admin can list users
+	usersRec := doJSON(t, router, http.MethodGet, "/v1/admin/users?limit=10&offset=0", nil, adminHeader)
+	if usersRec.Code != http.StatusOK {
+		t.Fatalf("admin GET /v1/admin/users expected 200, got %d: %s", usersRec.Code, usersRec.Body.String())
+	}
+
+	// Admin cannot demote themselves
+	selfDemote := doJSON(t, router, http.MethodPatch, "/v1/admin/users/"+memory.AdminUserID+"/role", map[string]string{"role": domain.RoleMember}, adminHeader)
+	if selfDemote.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on self-demotion, got %d", selfDemote.Code)
+	}
+
+	// Admin can promote SecondUser to admin
+	roleRec := doJSON(t, router, http.MethodPatch, "/v1/admin/users/"+memory.SecondUserID+"/role", map[string]string{"role": domain.RoleAdmin}, adminHeader)
+	if roleRec.Code != http.StatusOK {
+		t.Fatalf("admin PATCH role expected 200, got %d: %s", roleRec.Code, roleRec.Body.String())
+	}
+
+	// Admin can edit and delete another user's post
+	editRec := doJSON(t, router, http.MethodPut, "/v1/posts/aaaa4444-4444-4444-8444-444444444444", map[string]any{
+		"title": "Admin Edited Post",
+	}, adminHeader)
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("admin PUT other user's post expected 200, got %d: %s", editRec.Code, editRec.Body.String())
+	}
+	delRec := doJSON(t, router, http.MethodDelete, "/v1/posts/aaaa4444-4444-4444-8444-444444444444", nil, adminHeader)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETE other user's post expected 204, got %d", delRec.Code)
+	}
+
+	// Member signs out -> records auth.signout
+	signOutRec := doJSON(t, router, http.MethodPost, "/v1/auth/signout", map[string]string{"refresh_token": memberRefresh}, nil)
+	if signOutRec.Code != http.StatusNoContent {
+		t.Fatalf("signout expected 204, got %d", signOutRec.Code)
+	}
+
+	// Admin queries audit logs and filters by action
+	auditRec := doJSON(t, router, http.MethodGet, "/v1/admin/audit-logs?action=user.role_updated", nil, adminHeader)
+	if auditRec.Code != http.StatusOK {
+		t.Fatalf("admin GET audit-logs expected 200, got %d: %s", auditRec.Code, auditRec.Body.String())
+	}
+	var auditResp struct {
+		Data []domain.AuditLog `json:"data"`
+	}
+	if err := json.Unmarshal(auditRec.Body.Bytes(), &auditResp); err != nil {
+		t.Fatalf("decode audit logs: %v", err)
+	}
+	if len(auditResp.Data) != 1 || auditResp.Data[0].ActorID != memory.AdminUserID || auditResp.Data[0].TargetID != memory.SecondUserID {
+		t.Fatalf("unexpected audit log entry: %+v", auditResp.Data)
+	}
+}
+
+func TestRateLimitEnforcement(t *testing.T) {
+	router := newTestRouter(t, false, 2)
+	for i := 0; i < 2; i++ {
+		if rec := doJSON(t, router, http.MethodGet, "/healthz", nil, nil); rec.Code != http.StatusOK {
+			t.Fatalf("request %d expected 200, got %d", i+1, rec.Code)
+		}
+	}
+	rec := doJSON(t, router, http.MethodGet, "/healthz", nil, nil)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after exceeding rate limit, got %d", rec.Code)
 	}
 }

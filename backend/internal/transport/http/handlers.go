@@ -10,6 +10,7 @@ import (
 
 	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
+	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
@@ -22,6 +23,7 @@ type handlers struct {
 	auth        *authuc.Service
 	users       *useruc.Service
 	posts       *postuc.Service
+	audit       *audituc.Service
 	readyCheck  ReadinessCheck
 	mode        string
 	openAPIPath string
@@ -198,17 +200,7 @@ func (h *handlers) listPosts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	limit := filter.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset := clampPagination(filter.Limit, filter.Offset)
 	writePaginated(w, posts, limit, offset, total)
 }
 
@@ -241,7 +233,13 @@ func (h *handlers) updatePost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	updated, err := h.posts.Update(r.Context(), UserIDFromContext(r.Context()), r.PathValue("id"), in)
+	updated, err := h.posts.Update(
+		r.Context(),
+		UserIDFromContext(r.Context()),
+		UserRoleFromContext(r.Context()),
+		r.PathValue("id"),
+		in,
+	)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -250,11 +248,83 @@ func (h *handlers) updatePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) deletePost(w http.ResponseWriter, r *http.Request) {
-	if err := h.posts.Delete(r.Context(), UserIDFromContext(r.Context()), r.PathValue("id")); err != nil {
+	if err := h.posts.Delete(
+		r.Context(),
+		UserIDFromContext(r.Context()),
+		UserRoleFromContext(r.Context()),
+		r.PathValue("id"),
+	); err != nil {
 		writeError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handlers) adminListUsers(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := domain.UserFilter{
+		Limit:  parseIntQuery(q.Get("limit"), 20),
+		Offset: parseIntQuery(q.Get("offset"), 0),
+	}
+	users, total, err := h.users.ListUsers(r.Context(), filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	limit, offset := clampPagination(filter.Limit, filter.Offset)
+	writePaginated(w, users, limit, offset, total)
+}
+
+type updateRoleBody struct {
+	Role string `json:"role"`
+}
+
+func (h *handlers) adminUpdateUserRole(w http.ResponseWriter, r *http.Request) {
+	var body updateRoleBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	updated, err := h.users.UpdateRole(r.Context(), UserIDFromContext(r.Context()), r.PathValue("id"), body.Role)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, updated)
+}
+
+func (h *handlers) adminListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	if h.audit == nil {
+		writePaginated(w, []domain.AuditLog{}, 20, 0, 0)
+		return
+	}
+	q := r.URL.Query()
+	filter := domain.AuditLogFilter{
+		Limit:   parseIntQuery(q.Get("limit"), 20),
+		Offset:  parseIntQuery(q.Get("offset"), 0),
+		Action:  q.Get("action"),
+		ActorID: q.Get("actor_id"),
+	}
+	entries, total, err := h.audit.List(r.Context(), filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	limit, offset := clampPagination(filter.Limit, filter.Offset)
+	writePaginated(w, entries, limit, offset, total)
+}
+
+func clampPagination(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
 }
 
 func parseIntQuery(raw string, fallback int) int {

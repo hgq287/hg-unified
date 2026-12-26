@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/hgq287/hg-unified/backend/internal/config"
+	"github.com/hgq287/hg-unified/backend/internal/platform/cache"
 	"github.com/hgq287/hg-unified/backend/internal/platform/logger"
 	"github.com/hgq287/hg-unified/backend/internal/platform/postgres"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	pgrepo "github.com/hgq287/hg-unified/backend/internal/repository/postgres"
 	grpctransport "github.com/hgq287/hg-unified/backend/internal/transport/grpc"
 	httptransport "github.com/hgq287/hg-unified/backend/internal/transport/http"
+	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
@@ -33,6 +36,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	shutdownTracing, err := telemetry.InitTracing(ctx, cfg.OTELEnabled, cfg.OTELServiceName, cfg.OTELExporterOTLPEndpoint)
+	if err != nil {
+		log.Error("failed to initialize tracing", "error", err)
+		os.Exit(1)
+	}
+
+	metrics := telemetry.NewMetrics()
+
 	pool, err := postgres.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Error("failed to connect to postgres", "error", err)
@@ -47,6 +58,21 @@ func main() {
 		}
 		log.Info("database migrations are up to date")
 	}
+
+	var cacheStore cache.Store
+	if cfg.RedisURL != "" {
+		rs, err := cache.NewRedisStore(ctx, cfg.RedisURL)
+		if err != nil {
+			log.Error("failed to connect to redis", "error", err)
+			os.Exit(1)
+		}
+		cacheStore = rs
+		log.Info("connected to redis for caching and shared rate limiting")
+	} else {
+		cacheStore = cache.NewMemoryStore()
+		log.Info("using in-memory cache and rate limiter (set REDIS_URL to share across instances)")
+	}
+	defer func() { _ = cacheStore.Close() }()
 
 	jwtManager, err := security.NewJWTManagerFromPEM(
 		cfg.JWTIssuer,
@@ -65,10 +91,15 @@ func main() {
 	postRepo := pgrepo.NewPostRepository(pool)
 	oauthRepo := pgrepo.NewOAuthRepository(pool)
 	tokenRepo := pgrepo.NewRefreshTokenRepository(pool)
+	auditRepo := pgrepo.NewAuditLogRepository(pool)
+	jobRepo := pgrepo.NewJobRepository(pool)
 
-	authSvc := authuc.NewService(userRepo, tokenRepo, oauthRepo, jwtManager, cfg.RefreshTokenTTL)
-	userSvc := useruc.NewService(userRepo)
-	postSvc := postuc.NewService(postRepo)
+	auditSvc := audituc.NewService(auditRepo, log)
+	authSvc := authuc.NewService(userRepo, tokenRepo, oauthRepo, jwtManager, cfg.RefreshTokenTTL).
+		WithAudit(auditSvc).
+		WithJobs(jobRepo)
+	userSvc := useruc.NewService(userRepo).WithAudit(auditSvc)
+	postSvc := postuc.NewService(postRepo).WithAudit(auditSvc).WithCache(cacheStore)
 
 	router := httptransport.NewRouter(httptransport.RouterOptions{
 		Logger:             log,
@@ -76,6 +107,9 @@ func main() {
 		AuthService:        authSvc,
 		UserService:        userSvc,
 		PostService:        postSvc,
+		AuditService:       auditSvc,
+		CacheStore:         cacheStore,
+		Metrics:            metrics,
 		ReadyCheck:         func(c context.Context) error { return pool.Ping(c) },
 		AllowedOrigins:     cfg.CORSAllowedOrigins,
 		RateLimitPerMinute: cfg.RateLimitPerMinute,
@@ -122,5 +156,8 @@ func main() {
 	grpcServer.GracefulStop()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Error("http shutdown error", "error", err)
+	}
+	if err := shutdownTracing(shutdownCtx); err != nil {
+		log.Error("tracing shutdown error", "error", err)
 	}
 }

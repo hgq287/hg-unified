@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hgq287/hg-unified/backend/internal/domain"
 	postsv1 "github.com/hgq287/hg-unified/backend/internal/gen/postsv1"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
@@ -63,7 +64,7 @@ func TestPostServiceGRPC(t *testing.T) {
 	}
 
 	// Authenticated context
-	token, _, err := jwt.SignAccessToken(memory.DemoUserID, memory.DemoUserEmail)
+	token, _, err := jwt.SignAccessToken(memory.DemoUserID, memory.DemoUserEmail, domain.RoleMember)
 	if err != nil {
 		t.Fatalf("sign token: %v", err)
 	}

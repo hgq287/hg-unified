@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -11,7 +12,11 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	"github.com/hgq287/hg-unified/backend/internal/platform/validation"
+	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 )
+
+// JobKindEmailWelcome is the background job kind queued after a user signs up.
+const JobKindEmailWelcome = "email.welcome"
 
 // SignUpInput holds fields for creating an account.
 type SignUpInput struct {
@@ -62,6 +67,8 @@ type Service struct {
 	oauth      domain.OAuthRepository
 	jwt        *security.JWTManager
 	refreshTTL time.Duration
+	audit      *audituc.Service
+	jobs       domain.JobRepository
 }
 
 // NewService creates a new auth use case service.
@@ -79,6 +86,18 @@ func NewService(
 		jwt:        jwt,
 		refreshTTL: refreshTTL,
 	}
+}
+
+// WithAudit attaches an optional audit log service.
+func (s *Service) WithAudit(audit *audituc.Service) *Service {
+	s.audit = audit
+	return s
+}
+
+// WithJobs attaches an optional background job repository for welcome emails.
+func (s *Service) WithJobs(jobs domain.JobRepository) *Service {
+	s.jobs = jobs
+	return s
 }
 
 // SignUp registers a new user and issues a fresh access + refresh token pair.
@@ -110,6 +129,7 @@ func (s *Service) SignUp(ctx context.Context, in SignUpInput) (domain.AuthResult
 		ID:           uuid.NewString(),
 		Email:        email,
 		Name:         name,
+		Role:         domain.RoleMember,
 		PasswordHash: hash,
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -123,6 +143,29 @@ func (s *Service) SignUp(ctx context.Context, in SignUpInput) (domain.AuthResult
 	pair, err := s.issueTokens(ctx, created, "")
 	if err != nil {
 		return domain.AuthResult{}, err
+	}
+
+	s.audit.Record(ctx, created.ID, "auth.signup", "user", created.ID, map[string]any{
+		"email": created.Email,
+		"role":  created.Role,
+	})
+
+	if s.jobs != nil {
+		payload, _ := json.Marshal(map[string]string{
+			"user_id": created.ID,
+			"email":   created.Email,
+			"name":    created.Name,
+		})
+		_, _ = s.jobs.Enqueue(ctx, domain.Job{
+			ID:          uuid.NewString(),
+			Kind:        JobKindEmailWelcome,
+			Payload:     payload,
+			Status:      domain.JobStatusPending,
+			MaxAttempts: 5,
+			RunAt:       now,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
 	}
 
 	return domain.AuthResult{User: created, Tokens: pair}, nil
@@ -158,6 +201,10 @@ func (s *Service) SignIn(ctx context.Context, in SignInInput) (domain.AuthResult
 	if err != nil {
 		return domain.AuthResult{}, err
 	}
+
+	s.audit.Record(ctx, user.ID, "auth.signin", "user", user.ID, map[string]any{
+		"email": user.Email,
+	})
 
 	return domain.AuthResult{User: user, Tokens: pair}, nil
 }
@@ -211,6 +258,12 @@ func (s *Service) SignOut(ctx context.Context, rawRefreshToken string) error {
 		return apperr.BadRequest("Refresh token is required.")
 	}
 	hash := security.SHA256Hex(raw)
+
+	var actorID string
+	if stored, err := s.tokens.FindByHash(ctx, hash); err == nil {
+		actorID = stored.UserID
+	}
+
 	if err := s.tokens.RevokeByHash(ctx, hash); err != nil {
 		// Treat missing tokens as already signed out.
 		if appErr, ok := apperr.As(err); ok && appErr.Kind == apperr.KindNotFound {
@@ -218,6 +271,8 @@ func (s *Service) SignOut(ctx context.Context, rawRefreshToken string) error {
 		}
 		return err
 	}
+
+	s.audit.Record(ctx, actorID, "auth.signout", "user", actorID, nil)
 	return nil
 }
 
@@ -326,7 +381,7 @@ func (s *Service) OAuthToken(ctx context.Context, in OAuthTokenInput) (domain.To
 }
 
 func (s *Service) issueTokens(ctx context.Context, user domain.User, clientID string) (domain.TokenPair, error) {
-	accessToken, expiresIn, err := s.jwt.SignAccessToken(user.ID, user.Email)
+	accessToken, expiresIn, err := s.jwt.SignAccessToken(user.ID, user.Email, user.Role)
 	if err != nil {
 		return domain.TokenPair{}, apperr.Internal("Could not create access token.", err)
 	}

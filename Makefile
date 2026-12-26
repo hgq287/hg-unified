@@ -1,4 +1,4 @@
-.PHONY: gen-keys api mock seed migrate web dev test lint build docker-up docker-down
+.PHONY: gen-keys api mock seed worker migrate web dev test lint build docker-up docker-down
 
 gen-keys:
 	./scripts/gen-keys.sh
@@ -11,6 +11,9 @@ mock:
 
 seed:
 	cd backend && go run ./cmd/seed
+
+worker:
+	cd backend && go run ./cmd/worker
 
 migrate:
 	cd backend && AUTO_MIGRATE=true go run ./cmd/seed
@@ -30,7 +33,7 @@ lint:
 	cd hgunified-web && npm run typecheck
 
 build:
-	cd backend && go build ./cmd/api ./cmd/mock ./cmd/seed
+	cd backend && go build ./cmd/api ./cmd/mock ./cmd/seed ./cmd/worker
 	cd hgunified-web && npm run build
 
 docker-up:

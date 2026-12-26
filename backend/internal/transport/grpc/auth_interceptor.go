@@ -4,7 +4,11 @@ import (
 	"context"
 	"strings"
 
+	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -13,7 +17,10 @@ import (
 
 type grpcCtxKey string
 
-const ctxKeyUserID grpcCtxKey = "grpc_user_id"
+const (
+	ctxKeyUserID   grpcCtxKey = "grpc_user_id"
+	ctxKeyUserRole grpcCtxKey = "grpc_user_role"
+)
 
 // UserIDFromContext returns the signed-in user ID extracted by the auth interceptor.
 func UserIDFromContext(ctx context.Context) string {
@@ -23,14 +30,34 @@ func UserIDFromContext(ctx context.Context) string {
 	return ""
 }
 
-// UnaryAuthInterceptor verifies the RS256 Bearer token from gRPC metadata on unary RPCs.
+// UserRoleFromContext returns the signed-in user's role extracted by the auth interceptor.
+func UserRoleFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(ctxKeyUserRole).(string); ok && v != "" {
+		return v
+	}
+	return domain.RoleMember
+}
+
+// UnaryAuthInterceptor verifies the RS256 Bearer token and starts a tracing span on unary RPCs.
 func UnaryAuthInterceptor(jwt *security.JWTManager) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		userID, err := verifyMetadataToken(ctx, jwt)
+	tracer := otel.Tracer("hg-unified/grpc")
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		ctx, span := tracer.Start(ctx, info.FullMethod,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(attribute.String("rpc.method", info.FullMethod)),
+		)
+		defer span.End()
+
+		claims, err := verifyMetadataToken(ctx, jwt)
 		if err != nil {
 			return nil, err
 		}
-		ctx = context.WithValue(ctx, ctxKeyUserID, userID)
+		span.SetAttributes(
+			attribute.String("user.id", claims.Subject),
+			attribute.String("user.role", claims.Role),
+		)
+		ctx = context.WithValue(ctx, ctxKeyUserID, claims.Subject)
+		ctx = context.WithValue(ctx, ctxKeyUserRole, claims.Role)
 		return handler(ctx, req)
 	}
 }
@@ -42,38 +69,51 @@ type authedServerStream struct {
 
 func (s *authedServerStream) Context() context.Context { return s.ctx }
 
-// StreamAuthInterceptor verifies the RS256 Bearer token from gRPC metadata on streaming RPCs.
+// StreamAuthInterceptor verifies the RS256 Bearer token and starts a tracing span on streaming RPCs.
 func StreamAuthInterceptor(jwt *security.JWTManager) grpc.StreamServerInterceptor {
-	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		userID, err := verifyMetadataToken(ss.Context(), jwt)
+	tracer := otel.Tracer("hg-unified/grpc")
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		ctx, span := tracer.Start(ss.Context(), info.FullMethod,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(attribute.String("rpc.method", info.FullMethod)),
+		)
+		defer span.End()
+
+		claims, err := verifyMetadataToken(ctx, jwt)
 		if err != nil {
 			return err
 		}
+		span.SetAttributes(
+			attribute.String("user.id", claims.Subject),
+			attribute.String("user.role", claims.Role),
+		)
+		ctx = context.WithValue(ctx, ctxKeyUserID, claims.Subject)
+		ctx = context.WithValue(ctx, ctxKeyUserRole, claims.Role)
 		wrapped := &authedServerStream{
 			ServerStream: ss,
-			ctx:          context.WithValue(ss.Context(), ctxKeyUserID, userID),
+			ctx:          ctx,
 		}
 		return handler(srv, wrapped)
 	}
 }
 
-func verifyMetadataToken(ctx context.Context, jwt *security.JWTManager) (string, error) {
+func verifyMetadataToken(ctx context.Context, jwt *security.JWTManager) (*security.AccessClaims, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return "", status.Error(codes.Unauthenticated, "Missing authorization metadata.")
+		return nil, status.Error(codes.Unauthenticated, "Missing authorization metadata.")
 	}
 	values := md.Get("authorization")
 	if len(values) == 0 {
-		return "", status.Error(codes.Unauthenticated, "Missing Bearer access token.")
+		return nil, status.Error(codes.Unauthenticated, "Missing Bearer access token.")
 	}
 	raw := strings.TrimSpace(values[0])
 	if !strings.HasPrefix(raw, "Bearer ") {
-		return "", status.Error(codes.Unauthenticated, "Authorization header must start with Bearer.")
+		return nil, status.Error(codes.Unauthenticated, "Authorization header must start with Bearer.")
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(raw, "Bearer "))
 	claims, err := jwt.VerifyAccessToken(token)
 	if err != nil {
-		return "", status.Error(codes.Unauthenticated, "Access token is invalid or expired.")
+		return nil, status.Error(codes.Unauthenticated, "Access token is invalid or expired.")
 	}
-	return claims.Subject, nil
+	return claims, nil
 }

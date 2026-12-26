@@ -12,11 +12,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hgq287/hg-unified/backend/internal/platform/cache"
 	"github.com/hgq287/hg-unified/backend/internal/platform/logger"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
 	grpctransport "github.com/hgq287/hg-unified/backend/internal/transport/grpc"
 	httptransport "github.com/hgq287/hg-unified/backend/internal/transport/http"
+	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
@@ -29,6 +32,19 @@ func main() {
 	origins := strings.Split(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000"), ",")
 
 	log := logger.New("info", "development")
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	shutdownTracing, err := telemetry.InitTracing(ctx, true, "hg-unified-mock", "")
+	if err != nil {
+		log.Error("failed to initialize mock tracing", "error", err)
+		os.Exit(1)
+	}
+
+	metrics := telemetry.NewMetrics()
+	cacheStore := cache.NewMemoryStore()
+	defer func() { _ = cacheStore.Close() }()
 
 	// Ephemeral RSA keys mean you can run the mock backend with zero key setup.
 	jwtManager, err := security.NewEphemeralJWTManager("hg-unified-mock", 30*time.Minute)
@@ -43,9 +59,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtManager, 7*24*time.Hour)
-	userSvc := useruc.NewService(store)
-	postSvc := postuc.NewService(store.PostRepo())
+	auditSvc := audituc.NewService(store.AuditRepo(), log)
+	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtManager, 7*24*time.Hour).
+		WithAudit(auditSvc).
+		WithJobs(store.JobRepo())
+	userSvc := useruc.NewService(store).WithAudit(auditSvc)
+	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc).WithCache(cacheStore)
 
 	router := httptransport.NewRouter(httptransport.RouterOptions{
 		Logger:             log,
@@ -53,6 +72,9 @@ func main() {
 		AuthService:        authSvc,
 		UserService:        userSvc,
 		PostService:        postSvc,
+		AuditService:       auditSvc,
+		CacheStore:         cacheStore,
+		Metrics:            metrics,
 		AllowedOrigins:     origins,
 		RateLimitPerMinute: 600,
 		MockMode:           true,
@@ -72,14 +94,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	fmt.Printf("\nLocal fake Go backend is running (in-memory, remembers changes until stopped)\n")
-	fmt.Printf("  HTTP:  http://localhost:%s\n", port)
-	fmt.Printf("  gRPC:  localhost:%s\n", grpcPort)
-	fmt.Printf("  Demo login:   %s / %s\n", memory.DemoUserEmail, memory.DemoUserPassword)
-	fmt.Printf("  Second login: %s / %s\n", memory.SecondUserEmail, memory.SecondUserPass)
+	fmt.Printf("  HTTP:    http://localhost:%s\n", port)
+	fmt.Printf("  Metrics: http://localhost:%s/metrics\n", port)
+	fmt.Printf("  gRPC:    localhost:%s\n", grpcPort)
+	fmt.Printf("  Admin login:  %s / %s (role: admin)\n", memory.AdminUserEmail, memory.AdminUserPassword)
+	fmt.Printf("  Member login: %s / %s (role: member)\n", memory.DemoUserEmail, memory.DemoUserPassword)
+	fmt.Printf("  Second login: %s / %s (role: member)\n", memory.SecondUserEmail, memory.SecondUserPass)
 	fmt.Printf("  OAuth client: %s / %s\n\n", memory.DemoClientID, memory.DemoClientSecret)
 
 	errCh := make(chan error, 2)
@@ -105,6 +126,7 @@ func main() {
 	defer cancel()
 	grpcServer.GracefulStop()
 	_ = httpServer.Shutdown(shutdownCtx)
+	_ = shutdownTracing(shutdownCtx)
 }
 
 func envOr(key, fallback string) string {

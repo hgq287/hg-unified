@@ -14,36 +14,43 @@ import (
 
 // Demo credentials used by the stateful local mock server and tests.
 const (
-	DemoUserID       = "11111111-1111-4111-8111-111111111111"
-	DemoUserEmail    = "demo@example.com"
-	DemoUserPassword = "DemoPass123!"
-	SecondUserID     = "22222222-2222-4222-8222-222222222222"
-	SecondUserEmail  = "alex@example.com"
-	SecondUserPass   = "AlexPass123!"
-	DemoClientID     = "hg-web-demo"
-	DemoClientSecret = "demo-client-secret"
-	DemoRedirectURI  = "http://localhost:5173/oauth/callback"
+	AdminUserID       = "00000000-0000-4000-8000-000000000001"
+	AdminUserEmail    = "admin@example.com"
+	AdminUserPassword = "Password123!"
+	DemoUserID        = "11111111-1111-4111-8111-111111111111"
+	DemoUserEmail     = "demo@example.com"
+	DemoUserPassword  = "DemoPass123!"
+	SecondUserID      = "22222222-2222-4222-8222-222222222222"
+	SecondUserEmail   = "alex@example.com"
+	SecondUserPass    = "AlexPass123!"
+	DemoClientID      = "hg-web-demo"
+	DemoClientSecret  = "demo-client-secret"
+	DemoRedirectURI   = "http://localhost:5173/oauth/callback"
 )
 
 // Store is a thread-safe in-memory store that implements all domain repositories.
 // It powers both unit/HTTP tests and the local fake Go backend (cmd/mock).
 type Store struct {
-	mu      sync.RWMutex
-	users   map[string]domain.User
-	posts   map[string]domain.Post
-	clients map[string]domain.OAuthClient
-	codes   map[string]domain.AuthCode
-	tokens  map[string]domain.RefreshToken
+	mu        sync.RWMutex
+	users     map[string]domain.User
+	posts     map[string]domain.Post
+	clients   map[string]domain.OAuthClient
+	codes     map[string]domain.AuthCode
+	tokens    map[string]domain.RefreshToken
+	auditLogs []domain.AuditLog
+	jobs      map[string]domain.Job
 }
 
 // NewStore creates an empty in-memory store.
 func NewStore() *Store {
 	return &Store{
-		users:   make(map[string]domain.User),
-		posts:   make(map[string]domain.Post),
-		clients: make(map[string]domain.OAuthClient),
-		codes:   make(map[string]domain.AuthCode),
-		tokens:  make(map[string]domain.RefreshToken),
+		users:     make(map[string]domain.User),
+		posts:     make(map[string]domain.Post),
+		clients:   make(map[string]domain.OAuthClient),
+		codes:     make(map[string]domain.AuthCode),
+		tokens:    make(map[string]domain.RefreshToken),
+		auditLogs: make([]domain.AuditLog, 0),
+		jobs:      make(map[string]domain.Job),
 	}
 }
 
@@ -52,6 +59,10 @@ func NewSeededStore() (*Store, error) {
 	s := NewStore()
 	now := time.Now().UTC()
 
+	adminHash, err := security.HashPassword(AdminUserPassword)
+	if err != nil {
+		return nil, err
+	}
 	demoHash, err := security.HashPassword(DemoUserPassword)
 	if err != nil {
 		return nil, err
@@ -65,10 +76,20 @@ func NewSeededStore() (*Store, error) {
 		return nil, err
 	}
 
+	s.users[AdminUserID] = domain.User{
+		ID:           AdminUserID,
+		Email:        AdminUserEmail,
+		Name:         "Admin User",
+		Role:         domain.RoleAdmin,
+		PasswordHash: adminHash,
+		CreatedAt:    now.Add(-72 * time.Hour),
+		UpdatedAt:    now.Add(-72 * time.Hour),
+	}
 	s.users[DemoUserID] = domain.User{
 		ID:           DemoUserID,
 		Email:        DemoUserEmail,
 		Name:         "Demo User",
+		Role:         domain.RoleMember,
 		PasswordHash: demoHash,
 		CreatedAt:    now.Add(-48 * time.Hour),
 		UpdatedAt:    now.Add(-48 * time.Hour),
@@ -77,6 +98,7 @@ func NewSeededStore() (*Store, error) {
 		ID:           SecondUserID,
 		Email:        SecondUserEmail,
 		Name:         "Alex Nguyen",
+		Role:         domain.RoleMember,
 		PasswordHash: alexHash,
 		CreatedAt:    now.Add(-24 * time.Hour),
 		UpdatedAt:    now.Add(-24 * time.Hour),
@@ -148,6 +170,9 @@ func (s *Store) Create(_ context.Context, u domain.User) (domain.User, error) {
 			return domain.User{}, apperr.Conflict("This email address is already registered.")
 		}
 	}
+	if u.Role == "" {
+		u.Role = domain.RoleMember
+	}
 	s.users[u.ID] = u
 	return u, nil
 }
@@ -173,6 +198,29 @@ func (s *Store) FindByEmail(_ context.Context, email string) (domain.User, error
 	return domain.User{}, apperr.NotFound("User not found.")
 }
 
+func (s *Store) List(_ context.Context, filter domain.UserFilter) ([]domain.User, int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	all := make([]domain.User, 0, len(s.users))
+	for _, u := range s.users {
+		all = append(all, u)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].CreatedAt.After(all[j].CreatedAt)
+	})
+
+	total := len(all)
+	if filter.Offset >= total {
+		return []domain.User{}, total, nil
+	}
+	end := filter.Offset + filter.Limit
+	if end > total {
+		end = total
+	}
+	return all[filter.Offset:end], total, nil
+}
+
 func (s *Store) Update(_ context.Context, u domain.User) (domain.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,7 +236,20 @@ func (s *Store) Update(_ context.Context, u domain.User) (domain.User, error) {
 	return u, nil
 }
 
-// --- PostRepository ---
+func (s *Store) UpdateRole(_ context.Context, id, role string, updatedAt time.Time) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[id]
+	if !ok {
+		return domain.User{}, apperr.NotFound("User not found.")
+	}
+	u.Role = role
+	u.UpdatedAt = updatedAt
+	s.users[id] = u
+	return u, nil
+}
+
+// --- Repository views ---
 
 // PostRepo returns a domain.PostRepository view over this store.
 func (s *Store) PostRepo() domain.PostRepository { return &postRepo{s: s} }
@@ -198,6 +259,12 @@ func (s *Store) OAuthRepo() domain.OAuthRepository { return &oauthRepo{s: s} }
 
 // TokenRepo returns a domain.RefreshTokenRepository view over this store.
 func (s *Store) TokenRepo() domain.RefreshTokenRepository { return &tokenRepo{s: s} }
+
+// AuditRepo returns a domain.AuditLogRepository view over this store.
+func (s *Store) AuditRepo() domain.AuditLogRepository { return &auditRepo{s: s} }
+
+// JobRepo returns a domain.JobRepository view over this store.
+func (s *Store) JobRepo() domain.JobRepository { return &jobRepo{s: s} }
 
 type postRepo struct{ s *Store }
 
@@ -311,6 +378,19 @@ func (r *oauthRepo) ConsumeAuthCode(_ context.Context, codeHash string) (domain.
 	return code, nil
 }
 
+func (r *oauthRepo) DeleteExpiredAuthCodes(_ context.Context, now time.Time) (int64, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	var deleted int64
+	for hash, c := range r.s.codes {
+		if c.ExpiresAt.Before(now) || c.UsedAt != nil {
+			delete(r.s.codes, hash)
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
 type tokenRepo struct{ s *Store }
 
 func (r *tokenRepo) Save(_ context.Context, t domain.RefreshToken) error {
@@ -354,4 +434,151 @@ func (r *tokenRepo) RevokeAllForUser(_ context.Context, userID string) error {
 		}
 	}
 	return nil
+}
+
+func (r *tokenRepo) DeleteExpired(_ context.Context, now time.Time) (int64, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	var deleted int64
+	for hash, t := range r.s.tokens {
+		if t.ExpiresAt.Before(now) || (t.RevokedAt != nil && t.RevokedAt.Before(now)) {
+			delete(r.s.tokens, hash)
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
+type auditRepo struct{ s *Store }
+
+func (r *auditRepo) Record(_ context.Context, entry domain.AuditLog) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.s.auditLogs = append(r.s.auditLogs, entry)
+	return nil
+}
+
+func (r *auditRepo) List(_ context.Context, filter domain.AuditLogFilter) ([]domain.AuditLog, int, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+
+	action := strings.TrimSpace(filter.Action)
+	actorID := strings.TrimSpace(filter.ActorID)
+
+	matched := make([]domain.AuditLog, 0, len(r.s.auditLogs))
+	for _, e := range r.s.auditLogs {
+		if action != "" && e.Action != action {
+			continue
+		}
+		if actorID != "" && e.ActorID != actorID {
+			continue
+		}
+		matched = append(matched, e)
+	}
+
+	sort.Slice(matched, func(i, j int) bool {
+		return matched[i].CreatedAt.After(matched[j].CreatedAt)
+	})
+
+	total := len(matched)
+	if filter.Offset >= total {
+		return []domain.AuditLog{}, total, nil
+	}
+	end := filter.Offset + filter.Limit
+	if end > total {
+		end = total
+	}
+	return matched[filter.Offset:end], total, nil
+}
+
+type jobRepo struct{ s *Store }
+
+func (r *jobRepo) Enqueue(_ context.Context, job domain.Job) (domain.Job, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if job.Status == "" {
+		job.Status = domain.JobStatusPending
+	}
+	if job.MaxAttempts <= 0 {
+		job.MaxAttempts = 5
+	}
+	if len(job.Payload) == 0 {
+		job.Payload = []byte("{}")
+	}
+	r.s.jobs[job.ID] = job
+	return job, nil
+}
+
+func (r *jobRepo) ClaimNext(_ context.Context, now time.Time) (domain.Job, bool, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+
+	var chosen *domain.Job
+	for _, j := range r.s.jobs {
+		if j.Status != domain.JobStatusPending || j.RunAt.After(now) {
+			continue
+		}
+		if chosen == nil || j.RunAt.Before(chosen.RunAt) || (j.RunAt.Equal(chosen.RunAt) && j.CreatedAt.Before(chosen.CreatedAt)) {
+			cp := j
+			chosen = &cp
+		}
+	}
+	if chosen == nil {
+		return domain.Job{}, false, nil
+	}
+
+	chosen.Status = domain.JobStatusProcessing
+	chosen.Attempts++
+	t := now
+	chosen.LockedAt = &t
+	chosen.UpdatedAt = now
+	r.s.jobs[chosen.ID] = *chosen
+	return *chosen, true, nil
+}
+
+func (r *jobRepo) MarkCompleted(_ context.Context, id string, completedAt time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	j, ok := r.s.jobs[id]
+	if !ok {
+		return apperr.NotFound("Job not found.")
+	}
+	j.Status = domain.JobStatusCompleted
+	t := completedAt
+	j.CompletedAt = &t
+	j.UpdatedAt = completedAt
+	r.s.jobs[id] = j
+	return nil
+}
+
+func (r *jobRepo) MarkFailed(_ context.Context, id string, lastErr string, retryAt *time.Time, now time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	j, ok := r.s.jobs[id]
+	if !ok {
+		return apperr.NotFound("Job not found.")
+	}
+	j.LastError = lastErr
+	j.LockedAt = nil
+	j.UpdatedAt = now
+	if retryAt != nil {
+		j.Status = domain.JobStatusPending
+		j.RunAt = *retryAt
+	} else {
+		j.Status = domain.JobStatusFailed
+	}
+	r.s.jobs[id] = j
+	return nil
+}
+
+func (r *jobRepo) CountPending(_ context.Context) (int, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	count := 0
+	for _, j := range r.s.jobs {
+		if j.Status == domain.JobStatusPending {
+			count++
+		}
+	}
+	return count, nil
 }
