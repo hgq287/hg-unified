@@ -5,6 +5,7 @@ import SignUpView from "@/features/auth/SignUpView.vue";
 import DashboardView from "@/features/dashboard/DashboardView.vue";
 import PostsView from "@/features/posts/PostsView.vue";
 import ProfileView from "@/features/users/ProfileView.vue";
+import NotFoundView from "./NotFoundView.vue";
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -14,8 +15,8 @@ export const router = createRouter({
     { path: "/", name: "dashboard", component: DashboardView, meta: { requiresAuth: true } },
     { path: "/posts", name: "posts", component: PostsView, meta: { requiresAuth: true } },
     { path: "/profile", name: "profile", component: ProfileView, meta: { requiresAuth: true } },
-    { path: "/:pathMatch(.*)*", redirect: "/" }
-  ]
+    { path: "/:pathMatch(.*)*", name: "not-found", component: NotFoundView },
+  ],
 });
 
 router.beforeEach(async (to) => {

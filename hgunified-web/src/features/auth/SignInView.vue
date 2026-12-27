@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { RouterLink, useRouter } from "vue-router";
 import { ApiError } from "@/shared/api/client";
 import { appConfig } from "@/shared/config/env";
+import { useToast } from "@/shared/ui/toast";
 import UiAlert from "@/shared/ui/UiAlert.vue";
 import UiButton from "@/shared/ui/UiButton.vue";
 import UiCard from "@/shared/ui/UiCard.vue";
@@ -12,6 +14,8 @@ import { useAuthStore } from "./auth.store";
 
 const auth = useAuthStore();
 const router = useRouter();
+const toast = useToast();
+const { t } = useI18n();
 
 const email = ref(appConfig.apiMode === "mock" ? "demo@example.com" : "");
 const password = ref(appConfig.apiMode === "mock" ? "DemoPass123!" : "");
@@ -30,13 +34,16 @@ async function handleSubmit() {
 
   try {
     await auth.signIn({ email: email.value, password: password.value });
+    toast.success(t("auth.signedInToast"));
     await router.push("/");
   } catch (err) {
     if (err instanceof ApiError) {
       formError.value = err.message;
       fieldErrors.value = err.details;
+      toast.error(err.message);
     } else {
-      formError.value = "Could not reach the backend server.";
+      formError.value = t("auth.unreachableError");
+      toast.error(formError.value);
     }
   }
 }
@@ -46,26 +53,44 @@ async function handleSubmit() {
   <div class="mx-auto flex min-h-[80vh] max-w-md items-center px-4">
     <UiCard class="w-full space-y-5">
       <div>
-        <h1 class="text-xl font-semibold text-slate-900">Sign in</h1>
-        <p class="mt-1 text-sm text-slate-500">Use your account to open the dashboard and manage posts.</p>
+        <h1 class="text-xl font-semibold text-slate-900 dark:text-slate-100">
+          {{ t("auth.signInTitle") }}
+        </h1>
+        <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          {{ t("auth.signInSubtitle") }}
+        </p>
       </div>
 
-      <UiAlert
-        v-if="appConfig.apiMode === 'mock'"
-        tone="info"
-        message="Mock mode is on. Demo login is pre-filled: demo@example.com / DemoPass123!"
-      />
+      <UiAlert v-if="appConfig.apiMode === 'mock'" tone="info" :message="t('auth.mockHint')" />
       <UiAlert v-if="formError" tone="error" :message="formError" />
 
       <form class="space-y-4" @submit.prevent="handleSubmit">
-        <UiInput v-model="email" label="Email" type="email" placeholder="you@example.com" :error="fieldErrors.email" required />
-        <UiInput v-model="password" label="Password" type="password" placeholder="Enter your password" :error="fieldErrors.password" required />
-        <UiButton type="submit" class="w-full" :loading="auth.loading">Sign in</UiButton>
+        <UiInput
+          v-model="email"
+          :label="t('auth.email')"
+          type="email"
+          placeholder="you@example.com"
+          :error="fieldErrors.email"
+          required
+        />
+        <UiInput
+          v-model="password"
+          :label="t('auth.password')"
+          type="password"
+          placeholder="Enter your password"
+          :error="fieldErrors.password"
+          required
+        />
+        <UiButton type="submit" class="w-full" :loading="auth.loading">
+          {{ t("auth.signInButton") }}
+        </UiButton>
       </form>
 
-      <p class="text-center text-sm text-slate-600">
-        Need an account?
-        <RouterLink to="/signup" class="font-medium text-slate-900 underline">Create one</RouterLink>
+      <p class="text-center text-sm text-slate-600 dark:text-slate-400">
+        {{ t("auth.needAccount") }}
+        <RouterLink to="/signup" class="font-medium text-slate-900 underline dark:text-slate-100">
+          {{ t("auth.createOne") }}
+        </RouterLink>
       </p>
     </UiCard>
   </div>

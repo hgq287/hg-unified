@@ -15,7 +15,7 @@ function makeMemoryStorage(initial?: Partial<TokenPair>): TokenStorage {
     clear: () => {
       access = null;
       refresh = null;
-    }
+    },
   };
 }
 
@@ -23,7 +23,7 @@ describe("createApiClient", () => {
   it("attaches Bearer token and retries once after a single-flight refresh on 401", async () => {
     const storage = makeMemoryStorage({
       access_token: "expired-access",
-      refresh_token: "valid-refresh"
+      refresh_token: "valid-refresh",
     });
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -37,9 +37,9 @@ describe("createApiClient", () => {
                 access_token: "fresh-access",
                 refresh_token: "fresh-refresh",
                 token_type: "Bearer",
-                expires_in: 900
-              }
-            }
+                expires_in: 900,
+              },
+            },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
@@ -55,14 +55,14 @@ describe("createApiClient", () => {
 
       return new Response(JSON.stringify({ data: { id: "u1" } }), {
         status: 200,
-        headers: { "Content-Type": "application/json" }
+        headers: { "Content-Type": "application/json" },
       });
     });
 
     const client = createApiClient({
       baseUrl: "http://localhost:8081",
       fetchImpl: fetchMock as unknown as typeof fetch,
-      storage
+      storage,
     });
 
     const result = await client.request<{ data: { id: string } }>("/v1/users/me", { auth: true });
@@ -81,8 +81,8 @@ describe("createApiClient", () => {
             code: "validation_error",
             message: "Please check the highlighted fields.",
             details: { title: "Title is too short." },
-            request_id: "req-123"
-          }
+            request_id: "req-123",
+          },
         }),
         { status: 422, headers: { "Content-Type": "application/json" } }
       );
@@ -91,7 +91,7 @@ describe("createApiClient", () => {
     const client = createApiClient({
       baseUrl: "http://localhost:8081",
       fetchImpl: fetchMock as unknown as typeof fetch,
-      storage
+      storage,
     });
 
     await expect(client.request("/v1/posts", { method: "POST", body: {} })).rejects.toMatchObject({
@@ -99,7 +99,7 @@ describe("createApiClient", () => {
       status: 422,
       code: "validation_error",
       details: { title: "Title is too short." },
-      requestId: "req-123"
+      requestId: "req-123",
     });
     expect(new ApiError(400, { code: "bad_request", message: "Bad" })).toBeInstanceOf(Error);
   });

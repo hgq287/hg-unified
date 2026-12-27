@@ -63,7 +63,7 @@ export function createApiClient(opts: ApiClientOptions) {
         const res = await fetchFn(`${baseUrl}/v1/auth/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refresh_token: refreshToken })
+          body: JSON.stringify({ refresh_token: refreshToken }),
         });
         if (!res.ok) {
           opts.storage.clear();
@@ -85,10 +85,14 @@ export function createApiClient(opts: ApiClientOptions) {
     return refreshInFlight;
   }
 
-  async function request<T>(path: string, options: RequestOptions = {}, retried = false): Promise<T> {
+  async function request<T>(
+    path: string,
+    options: RequestOptions = {},
+    retried = false
+  ): Promise<T> {
     const headers: Record<string, string> = {
       Accept: "application/json",
-      ...(options.headers ?? {})
+      ...(options.headers ?? {}),
     };
 
     if (options.body !== undefined) {
@@ -113,7 +117,7 @@ export function createApiClient(opts: ApiClientOptions) {
     const response = await fetchFn(`${baseUrl}${path}`, {
       method: options.method ?? "GET",
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
 
     if (response.status === 401 && options.auth && !retried) {
@@ -164,9 +168,9 @@ export const browserTokenStorage: TokenStorage = {
   clear: () => {
     localStorage.removeItem(ACCESS_KEY);
     localStorage.removeItem(REFRESH_KEY);
-  }
+  },
 };
 
 export const apiClient = createApiClient({
-  storage: browserTokenStorage
+  storage: browserTokenStorage,
 });

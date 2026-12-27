@@ -10,22 +10,38 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "proto:compile": "protoc -I ../contracts/protos --js_out=import_style=commonjs:./src/shared/gen ../contracts/protos/posts.proto"
+    "proto:compile": "protoc -I ../contracts/protos --js_out=import_style=commonjs:./src/shared/gen ../contracts/protos/posts.proto",
+    "api:gen": "openapi-typescript ../contracts/openapi.yaml -o src/shared/api/generated.ts",
+    "lint": "eslint .",
+    "format": "prettier --write src e2e",
+    "format:check": "prettier --check src e2e",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "pinia": "^3.0.1",
     "vue": "^3.5.13",
+    "vue-i18n": "^11.6.0",
     "vue-router": "^4.5.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.1.7",
+    "@types/node": "^22.14.0",
     "@vitejs/plugin-vue": "^5.2.4",
     "@vue/tsconfig": "^0.7.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-vue": "^10.14.0",
+    "globals": "^17.15.1",
+    "openapi-typescript": "^7.13.0",
+    "prettier": "^3.10.3",
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.2",
+    "typescript-eslint": "^8.77.0",
     "vite": "^6.2.6",
     "vitest": "^3.1.1",
-    "vue-tsc": "^2.2.8",
-    "@types/node": "^22.14.0"
+    "vue-eslint-parser": "^10.5.1",
+    "vue-tsc": "^2.2.8"
   }
 }

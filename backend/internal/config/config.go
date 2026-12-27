@@ -27,6 +27,7 @@ type Config struct {
 	RefreshTokenTTL          time.Duration
 	RateLimitPerMinute       int
 	OpenAPIPath              string
+	EnableDocs               bool
 	RedisURL                 string
 	OTELEnabled              bool
 	OTELServiceName          string
@@ -57,8 +58,10 @@ func LoadWorker() (Config, error) {
 }
 
 func loadRaw() Config {
+	appEnv := envOr("APP_ENV", "development")
+	openAPIPath := envOr("OPENAPI_SPEC_PATH", envOr("OPENAPI_PATH", "../contracts/openapi.yaml"))
 	return Config{
-		AppEnv:                   envOr("APP_ENV", "development"),
+		AppEnv:                   appEnv,
 		HTTPPort:                 envOr("PORT", "8080"),
 		GRPCPort:                 envOr("GRPC_PORT", "50051"),
 		DatabaseURL:              strings.TrimSpace(os.Getenv("DATABASE_URL")),
@@ -73,7 +76,8 @@ func loadRaw() Config {
 		AccessTokenTTL:           envDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
 		RefreshTokenTTL:          envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
 		RateLimitPerMinute:       envInt("RATE_LIMIT_PER_MINUTE", 120),
-		OpenAPIPath:              envOr("OPENAPI_PATH", "../contracts/openapi.yaml"),
+		OpenAPIPath:              openAPIPath,
+		EnableDocs:               envBool("ENABLE_DOCS", !strings.EqualFold(appEnv, "production")),
 		RedisURL:                 strings.TrimSpace(os.Getenv("REDIS_URL")),
 		OTELEnabled:              envBool("OTEL_ENABLED", true),
 		OTELServiceName:          envOr("OTEL_SERVICE_NAME", "hg-unified-api"),

@@ -1,0 +1,27 @@
+run:
+  timeout: 3m
+  tests: true
+
+linters:
+  disable-all: true
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - ineffassign
+    - unused
+    - misspell
+
+linters-settings:
+  errcheck:
+    exclude-functions:
+      - (*database/sql.Rows).Close
+      - (io.Closer).Close
+  misspell:
+    locale: US
+
+issues:
+  exclude-dirs:
+    - gen
+  max-issues-per-linter: 0
+  max-same-issues: 0

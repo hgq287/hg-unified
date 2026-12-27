@@ -18,17 +18,60 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: backend/go.sum
       - run: go vet ./...
-      - run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          working-directory: backend
+          version: v1.64
+      - run: go test -race -count=1 ./...
       - run: go build ./cmd/api ./cmd/mock ./cmd/seed ./cmd/worker
 
-  contracts:
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: backend/go.sum
+      - name: Run Postgres integration tests
+        env:
+          TEST_DATABASE_URL: postgres://app:app@127.0.0.1:5432/app_test?sslmode=disable
+        run: go test -tags=integration -v -count=1 ./internal/repository/postgres
+
+  contract-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Validate OpenAPI YAML and Postman JSON
         run: |
           python3 -c "import yaml; spec = yaml.safe_load(open('contracts/openapi.yaml')); assert spec['openapi'].startswith('3.1')"
           python3 -c "import json, glob; [json.load(open(p)) for p in glob.glob('mocks/postman/**/*.json', recursive=True)]"
+      - name: Run Newman contract tests against cmd/mock
+        run: ./scripts/run-contract-tests.sh
 
   web:
     runs-on: ubuntu-latest
@@ -43,6 +86,12 @@ jobs:
           cache: npm
           cache-dependency-path: hgunified-web/package-lock.json
       - run: npm ci
+      - name: Verify generated OpenAPI TypeScript types are up to date
+        run: |
+          npm run api:gen
+          git diff --exit-code src/shared/api/generated.ts
       - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
       - run: npm run test
       - run: npm run build

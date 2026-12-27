@@ -11,7 +11,7 @@ describe("form validation helpers", () => {
     expect(validatePassword("StrongPass1!", 8)).toBeUndefined();
     expect(validatePostInput("No", "")).toEqual({
       title: "Title must be between 3 and 200 characters.",
-      content: "Content is required."
+      content: "Content is required.",
     });
     expect(validatePostInput("Valid title", "Valid body")).toEqual({});
   });

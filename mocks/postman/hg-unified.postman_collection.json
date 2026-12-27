@@ -156,9 +156,9 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/metrics",
+              "raw": "{{base_url}}/metrics",
               "host": [
-                "{{baseUrl}}"
+                "{{base_url}}"
               ],
               "path": [
                 "metrics"
@@ -173,9 +173,9 @@
                 "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/metrics",
+                  "raw": "{{base_url}}/metrics",
                   "host": [
-                    "{{baseUrl}}"
+                    "{{base_url}}"
                   ],
                   "path": [
                     "metrics"
@@ -193,7 +193,49 @@
               ],
               "body": "# HELP http_requests_total Total number of HTTP requests handled by the server.\n# TYPE http_requests_total counter\nhttp_requests_total{method=\"GET\",route=\"GET /healthz\",status=\"200\"} 1\n"
             }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('exposes http_requests_total', () => pm.expect(pm.response.text()).to.include('http_requests_total'));"
+                ]
+              }
+            }
           ]
+        },
+        {
+          "name": "Interactive API Docs",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('serves Scalar docs HTML', () => pm.expect(pm.response.text()).to.include('@scalar/api-reference'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/docs",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "docs"
+              ]
+            },
+            "description": "Serves the interactive Scalar API Reference page when ENABLE_DOCS=true."
+          },
+          "response": []
         }
       ]
     },
@@ -213,7 +255,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"newuser@example.com\",\n  \"password\": \"StrongPassword1!\",\n  \"name\": \"New User\"\n}"
+              "raw": "{\n  \"email\": \"newuser-{{$guid}}@example.com\",\n  \"password\": \"Password123!\",\n  \"name\": \"New User\"\n}"
             },
             "url": {
               "raw": "{{base_url}}/v1/auth/signup",
@@ -2296,19 +2338,62 @@
       "description": "Admin-only endpoints protected by RBAC (sign in as admin@example.com / Password123!).",
       "item": [
         {
+          "name": "Sign in as Admin",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('user has admin role', () => pm.expect(body.data.user.role).to.eql('admin'));",
+                  "pm.environment.set('admin_access_token', body.data.tokens.access_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{admin_email}}\",\n  \"password\": \"{{admin_password}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/v1/auth/signin",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "auth",
+                "signin"
+              ]
+            },
+            "description": "Signs in as the seeded admin account and saves admin_access_token for admin endpoints."
+          },
+          "response": []
+        },
+        {
           "name": "List Users",
           "request": {
             "method": "GET",
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
+                "value": "Bearer {{admin_access_token}}"
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/v1/admin/users?limit=20&offset=0",
+              "raw": "{{base_url}}/v1/admin/users?limit=20&offset=0",
               "host": [
-                "{{baseUrl}}"
+                "{{base_url}}"
               ],
               "path": [
                 "v1",
@@ -2336,13 +2421,13 @@
                 "header": [
                   {
                     "key": "Authorization",
-                    "value": "Bearer {{accessToken}}"
+                    "value": "Bearer {{admin_access_token}}"
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/v1/admin/users?limit=20&offset=0",
+                  "raw": "{{base_url}}/v1/admin/users?limit=20&offset=0",
                   "host": [
-                    "{{baseUrl}}"
+                    "{{base_url}}"
                   ],
                   "path": [
                     "v1",
@@ -2380,13 +2465,13 @@
                 "header": [
                   {
                     "key": "Authorization",
-                    "value": "Bearer {{accessToken}}"
+                    "value": "Bearer {{admin_access_token}}"
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/v1/admin/users?limit=20&offset=0",
+                  "raw": "{{base_url}}/v1/admin/users?limit=20&offset=0",
                   "host": [
-                    "{{baseUrl}}"
+                    "{{base_url}}"
                   ],
                   "path": [
                     "v1",
@@ -2417,6 +2502,19 @@
               ],
               "body": "{\n  \"error\": {\n    \"code\": \"forbidden\",\n    \"message\": \"You do not have permission to access this resource.\",\n    \"request_id\": \"req-mock-403\"\n  }\n}"
             }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('returns users list', () => pm.expect(body.data).to.be.an('array').and.not.be.empty);"
+                ]
+              }
+            }
           ]
         },
         {
@@ -2426,7 +2524,7 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
+                "value": "Bearer {{admin_access_token}}"
               },
               {
                 "key": "Content-Type",
@@ -2438,15 +2536,15 @@
               "raw": "{\n  \"role\": \"admin\"\n}"
             },
             "url": {
-              "raw": "{{baseUrl}}/v1/admin/users/{{userId}}/role",
+              "raw": "{{base_url}}/v1/admin/users/{{target_user_id}}/role",
               "host": [
-                "{{baseUrl}}"
+                "{{base_url}}"
               ],
               "path": [
                 "v1",
                 "admin",
                 "users",
-                "{{userId}}",
+                "{{target_user_id}}",
                 "role"
               ]
             },
@@ -2460,7 +2558,7 @@
                 "header": [
                   {
                     "key": "Authorization",
-                    "value": "Bearer {{accessToken}}"
+                    "value": "Bearer {{admin_access_token}}"
                   },
                   {
                     "key": "Content-Type",
@@ -2472,15 +2570,15 @@
                   "raw": "{\n  \"role\": \"admin\"\n}"
                 },
                 "url": {
-                  "raw": "{{baseUrl}}/v1/admin/users/{{userId}}/role",
+                  "raw": "{{base_url}}/v1/admin/users/{{target_user_id}}/role",
                   "host": [
-                    "{{baseUrl}}"
+                    "{{base_url}}"
                   ],
                   "path": [
                     "v1",
                     "admin",
                     "users",
-                    "{{userId}}",
+                    "{{target_user_id}}",
                     "role"
                   ]
                 },
@@ -2504,7 +2602,7 @@
                 "header": [
                   {
                     "key": "Authorization",
-                    "value": "Bearer {{accessToken}}"
+                    "value": "Bearer {{admin_access_token}}"
                   },
                   {
                     "key": "Content-Type",
@@ -2516,15 +2614,15 @@
                   "raw": "{\n  \"role\": \"admin\"\n}"
                 },
                 "url": {
-                  "raw": "{{baseUrl}}/v1/admin/users/{{userId}}/role",
+                  "raw": "{{base_url}}/v1/admin/users/{{target_user_id}}/role",
                   "host": [
-                    "{{baseUrl}}"
+                    "{{base_url}}"
                   ],
                   "path": [
                     "v1",
                     "admin",
                     "users",
-                    "{{userId}}",
+                    "{{target_user_id}}",
                     "role"
                   ]
                 },
@@ -2541,6 +2639,19 @@
               ],
               "body": "{\n  \"error\": {\n    \"code\": \"forbidden\",\n    \"message\": \"You do not have permission to access this resource.\",\n    \"request_id\": \"req-mock-403\"\n  }\n}"
             }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('role updated to admin', () => pm.expect(body.data.role).to.eql('admin'));"
+                ]
+              }
+            }
           ]
         },
         {
@@ -2550,13 +2661,13 @@
             "header": [
               {
                 "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
+                "value": "Bearer {{admin_access_token}}"
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/v1/admin/audit-logs?limit=20&offset=0",
+              "raw": "{{base_url}}/v1/admin/audit-logs?limit=20&offset=0",
               "host": [
-                "{{baseUrl}}"
+                "{{base_url}}"
               ],
               "path": [
                 "v1",
@@ -2584,13 +2695,13 @@
                 "header": [
                   {
                     "key": "Authorization",
-                    "value": "Bearer {{accessToken}}"
+                    "value": "Bearer {{admin_access_token}}"
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/v1/admin/audit-logs?limit=20&offset=0",
+                  "raw": "{{base_url}}/v1/admin/audit-logs?limit=20&offset=0",
                   "host": [
-                    "{{baseUrl}}"
+                    "{{base_url}}"
                   ],
                   "path": [
                     "v1",
@@ -2628,13 +2739,13 @@
                 "header": [
                   {
                     "key": "Authorization",
-                    "value": "Bearer {{accessToken}}"
+                    "value": "Bearer {{admin_access_token}}"
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/v1/admin/audit-logs?limit=20&offset=0",
+                  "raw": "{{base_url}}/v1/admin/audit-logs?limit=20&offset=0",
                   "host": [
-                    "{{baseUrl}}"
+                    "{{base_url}}"
                   ],
                   "path": [
                     "v1",
@@ -2664,6 +2775,19 @@
                 }
               ],
               "body": "{\n  \"error\": {\n    \"code\": \"forbidden\",\n    \"message\": \"You do not have permission to access this resource.\",\n    \"request_id\": \"req-mock-403\"\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('returns audit logs array', () => pm.expect(body.data).to.be.an('array'));"
+                ]
+              }
             }
           ]
         }

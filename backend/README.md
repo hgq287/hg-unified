@@ -63,3 +63,13 @@ Demo accounts:
 go vet ./...
 go test -race ./...
 ```
+
+## Interactive API docs, linting, and Postgres integration tests
+
+- **Interactive docs (`/docs`):** Both `cmd/api` and `cmd/mock` serve Scalar API Reference at `GET /docs` and the spec at `GET /openapi.yaml` when `ENABLE_DOCS=true` (default outside production). Set `ENABLE_DOCS=false` in production to return `404`.
+- **Go linting:** Configured in `.golangci.yml` (`govet`, `errcheck`, `staticcheck`, `ineffassign`, `unused`, `misspell`). Run `go vet ./...` or `golangci-lint run`.
+- **Real Postgres integration tests:** Tagged with `//go:build integration` in `internal/repository/postgres/integration_test.go`. Run with:
+
+```bash
+TEST_DATABASE_URL="postgres://app:app@127.0.0.1:5432/app_test?sslmode=disable" go test -tags=integration -v ./internal/repository/postgres
+```

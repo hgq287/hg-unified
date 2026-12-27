@@ -27,3 +27,10 @@ Edit `.env.local`:
 - `npm run typecheck` — Run strict `vue-tsc --noEmit`.
 - `npm run test` — Run Vitest unit tests.
 - `npm run build` — Typecheck and build production bundle into `dist/`.
+
+## Generated API types, UX features, linting, and E2E
+
+- **OpenAPI TypeScript types:** Run `npm run api:gen` to regenerate `src/shared/api/generated.ts` from `../contracts/openapi.yaml`. Domain types in `src/shared/types/api.ts` are derived directly from those schemas.
+- **UX essentials:** Global toast notifications (`src/shared/ui/toast.ts`), class-based dark mode toggle (`src/shared/ui/theme.ts`), English and Vietnamese i18n (`src/locales/en.json`, `src/locales/vi.json`), and a 404 page (`src/app/NotFoundView.vue`).
+- **Linting & formatting:** Run `npm run lint`, `npm run format`, and `npm run format:check` (ESLint 9 flat config + Prettier).
+- **Starter Playwright E2E test:** Located in `e2e/auth-posts.spec.ts`. Run `npx playwright test --list` to list tests or `npm run test:e2e` with the mock backend and dev server running.
