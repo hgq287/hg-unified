@@ -9,7 +9,9 @@ export const useAuthStore = defineStore("auth", () => {
   const initialized = ref(false);
   const loading = ref(false);
 
-  const isAuthenticated = computed(() => Boolean(user.value && browserTokenStorage.getAccessToken()));
+  const isAuthenticated = computed(() =>
+    Boolean(user.value && browserTokenStorage.getAccessToken())
+  );
 
   async function init(): Promise<void> {
     if (initialized.value) return;
@@ -71,6 +73,6 @@ export const useAuthStore = defineStore("auth", () => {
     signIn,
     signUp,
     signOut,
-    setUser
+    setUser,
   };
 });

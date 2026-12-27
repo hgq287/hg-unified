@@ -35,7 +35,7 @@ export const postsApi = {
     const res = await apiClient.request<DataResponse<Post>>("/v1/posts", {
       method: "POST",
       body: input,
-      auth: true
+      auth: true,
     });
     return res.data;
   },
@@ -44,7 +44,7 @@ export const postsApi = {
     const res = await apiClient.request<DataResponse<Post>>(`/v1/posts/${id}`, {
       method: "PUT",
       body: input,
-      auth: true
+      auth: true,
     });
     return res.data;
   },
@@ -52,7 +52,7 @@ export const postsApi = {
   async remove(id: string): Promise<void> {
     await apiClient.request<void>(`/v1/posts/${id}`, {
       method: "DELETE",
-      auth: true
+      auth: true,
     });
-  }
+  },
 };

@@ -1,37 +1,21 @@
-export interface User {
-  id: string;
-  email: string;
-  name: string;
-  created_at: string;
-  updated_at: string;
-}
+import type { components } from "@/shared/api/generated";
 
-export interface TokenPair {
-  access_token: string;
-  refresh_token: string;
-  token_type: string;
-  expires_in: number;
-}
+type Schemas = components["schemas"];
+
+export type User = Schemas["User"];
+export type UserRole = User["role"];
+export type TokenPair = Schemas["TokenPair"];
+export type Post = Schemas["Post"];
+export type Pagination = Schemas["Pagination"];
+export type HealthResponse = Schemas["HealthResponse"];
+export type AuditLog = Schemas["AuditLog"];
+export type CreatePostRequest = Schemas["CreatePostRequest"];
+export type UpdatePostRequest = Schemas["UpdatePostRequest"];
+export type UpdateUserRequest = Schemas["UpdateUserRequest"];
 
 export interface AuthPayload {
   user: User;
   tokens: TokenPair;
-}
-
-export interface Post {
-  id: string;
-  title: string;
-  content: string;
-  published: boolean;
-  author_id: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface Pagination {
-  limit: number;
-  offset: number;
-  total: number;
 }
 
 export interface PaginatedResponse<T> {
@@ -41,12 +25,6 @@ export interface PaginatedResponse<T> {
 
 export interface DataResponse<T> {
   data: T;
-}
-
-export interface HealthResponse {
-  status: string;
-  mode: string;
-  time: string;
 }
 
 export interface ApiErrorBody {

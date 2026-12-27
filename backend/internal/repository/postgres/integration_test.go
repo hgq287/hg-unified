@@ -1,0 +1,352 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/hgq287/hg-unified/backend/internal/domain"
+	"github.com/hgq287/hg-unified/backend/internal/platform/postgres"
+	pgrepo "github.com/hgq287/hg-unified/backend/internal/repository/postgres"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func openIntegrationPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dbURL := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping real Postgres integration tests")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := postgres.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connect to TEST_DATABASE_URL: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	// Run migrations twice to verify schema_migrations idempotency.
+	if err := postgres.MigrateUp(ctx, pool); err != nil {
+		t.Fatalf("first MigrateUp: %v", err)
+	}
+	if err := postgres.MigrateUp(ctx, pool); err != nil {
+		t.Fatalf("second MigrateUp (idempotency check): %v", err)
+	}
+
+	// Start each test with clean tables so tests stay independent.
+	_, err = pool.Exec(ctx, `
+		TRUNCATE TABLE
+			background_jobs,
+			audit_logs,
+			refresh_tokens,
+			oauth_auth_codes,
+			oauth_clients,
+			posts,
+			users
+		RESTART IDENTITY CASCADE
+	`)
+	if err != nil {
+		t.Fatalf("truncate tables: %v", err)
+	}
+
+	return pool
+}
+
+func TestPostgresRepositoriesEndToEnd(t *testing.T) {
+	pool := openIntegrationPool(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	userRepo := pgrepo.NewUserRepository(pool)
+	postRepo := pgrepo.NewPostRepository(pool)
+	oauthRepo := pgrepo.NewOAuthRepository(pool)
+	tokenRepo := pgrepo.NewRefreshTokenRepository(pool)
+	auditRepo := pgrepo.NewAuditLogRepository(pool)
+	jobRepo := pgrepo.NewJobRepository(pool)
+
+	// 1. UserRepository: Create, FindByID, FindByEmail, Update, List, UpdateRole + RBAC check constraint
+	userID := uuid.NewString()
+	createdUser, err := userRepo.Create(ctx, domain.User{
+		ID:           userID,
+		Email:        "alice@example.com",
+		Name:         "Alice",
+		Role:         domain.RoleMember,
+		PasswordHash: "$2a$10$examplehashvalue123456789012345678901234567890123456",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	if err != nil {
+		t.Fatalf("Create user: %v", err)
+	}
+	if createdUser.Role != domain.RoleMember {
+		t.Fatalf("expected role %q, got %q", domain.RoleMember, createdUser.Role)
+	}
+
+	byID, err := userRepo.FindByID(ctx, userID)
+	if err != nil || byID.Email != "alice@example.com" {
+		t.Fatalf("FindByID failed: user=%+v err=%v", byID, err)
+	}
+	byEmail, err := userRepo.FindByEmail(ctx, "alice@example.com")
+	if err != nil || byEmail.ID != userID {
+		t.Fatalf("FindByEmail failed: user=%+v err=%v", byEmail, err)
+	}
+
+	byID.Name = "Alice Updated"
+	byID.UpdatedAt = now.Add(time.Second)
+	updatedUser, err := userRepo.Update(ctx, byID)
+	if err != nil || updatedUser.Name != "Alice Updated" {
+		t.Fatalf("Update user failed: user=%+v err=%v", updatedUser, err)
+	}
+
+	promoted, err := userRepo.UpdateRole(ctx, userID, domain.RoleAdmin, now.Add(2*time.Second))
+	if err != nil || promoted.Role != domain.RoleAdmin {
+		t.Fatalf("UpdateRole to admin failed: user=%+v err=%v", promoted, err)
+	}
+
+	// Database CHECK constraint should reject unsupported roles.
+	if _, err := userRepo.UpdateRole(ctx, userID, "super-invalid", now.Add(3*time.Second)); err == nil {
+		t.Fatalf("expected Postgres CHECK constraint error for invalid role, got nil")
+	}
+
+	users, totalUsers, err := userRepo.List(ctx, domain.UserFilter{Limit: 10, Offset: 0})
+	if err != nil || totalUsers != 1 || len(users) != 1 {
+		t.Fatalf("List users failed: len=%d total=%d err=%v", len(users), totalUsers, err)
+	}
+
+	// 2. PostRepository: Create, FindByID, List (search + published + pagination), Update, Delete
+	post1ID := uuid.NewString()
+	post2ID := uuid.NewString()
+	_, err = postRepo.Create(ctx, domain.Post{
+		ID:        post1ID,
+		Title:     "Go Clean Architecture",
+		Content:   "Real Postgres integration testing",
+		Published: true,
+		AuthorID:  userID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("Create post 1: %v", err)
+	}
+	_, err = postRepo.Create(ctx, domain.Post{
+		ID:        post2ID,
+		Title:     "Draft Notes",
+		Content:   "Unpublished draft content",
+		Published: false,
+		AuthorID:  userID,
+		CreatedAt: now.Add(time.Second),
+		UpdatedAt: now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("Create post 2: %v", err)
+	}
+
+	foundPost, err := postRepo.FindByID(ctx, post1ID)
+	if err != nil || foundPost.Title != "Go Clean Architecture" {
+		t.Fatalf("FindByID post failed: post=%+v err=%v", foundPost, err)
+	}
+
+	pub := true
+	pubPosts, pubTotal, err := postRepo.List(ctx, domain.PostFilter{
+		Limit:     10,
+		Offset:    0,
+		Published: &pub,
+		Search:    "Clean",
+	})
+	if err != nil || pubTotal != 1 || len(pubPosts) != 1 || pubPosts[0].ID != post1ID {
+		t.Fatalf("List filtered posts failed: len=%d total=%d err=%v", len(pubPosts), pubTotal, err)
+	}
+
+	foundPost.Title = "Go Clean Architecture v2"
+	foundPost.UpdatedAt = now.Add(2 * time.Second)
+	updatedPost, err := postRepo.Update(ctx, foundPost)
+	if err != nil || updatedPost.Title != "Go Clean Architecture v2" {
+		t.Fatalf("Update post failed: post=%+v err=%v", updatedPost, err)
+	}
+
+	if err := postRepo.Delete(ctx, post2ID); err != nil {
+		t.Fatalf("Delete post 2: %v", err)
+	}
+	if _, err := postRepo.FindByID(ctx, post2ID); err == nil {
+		t.Fatalf("expected error after deleting post 2, got nil")
+	}
+
+	// 3. OAuthRepository & RefreshTokenRepository
+	clientID := "demo-client"
+	err = oauthRepo.UpsertClient(ctx, domain.OAuthClient{
+		ID:               uuid.NewString(),
+		ClientID:         clientID,
+		ClientSecretHash: "$2a$10$clientsecrethash123456789012345678901234567890123456",
+		Name:             "Demo App",
+		RedirectURIs:     []string{"http://localhost:5173/callback"},
+		Grants:           []string{"authorization_code", "refresh_token"},
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertClient: %v", err)
+	}
+	client, err := oauthRepo.FindClientByClientID(ctx, clientID)
+	if err != nil || client.Name != "Demo App" {
+		t.Fatalf("FindClientByClientID failed: client=%+v err=%v", client, err)
+	}
+
+	// Single-use authorization code
+	codeHash := "code-hash-active"
+	err = oauthRepo.SaveAuthCode(ctx, domain.AuthCode{
+		CodeHash:    codeHash,
+		ClientID:    clientID,
+		UserID:      userID,
+		RedirectURI: "http://localhost:5173/callback",
+		Scope:       "read write",
+		ExpiresAt:   now.Add(5 * time.Minute),
+		CreatedAt:   now,
+	})
+	if err != nil {
+		t.Fatalf("SaveAuthCode: %v", err)
+	}
+	consumed, err := oauthRepo.ConsumeAuthCode(ctx, codeHash)
+	if err != nil || consumed.UserID != userID {
+		t.Fatalf("ConsumeAuthCode first use failed: code=%+v err=%v", consumed, err)
+	}
+	if _, err := oauthRepo.ConsumeAuthCode(ctx, codeHash); err == nil {
+		t.Fatalf("expected error on second ConsumeAuthCode (single-use), got nil")
+	}
+
+	// Expired auth code cleanup
+	_ = oauthRepo.SaveAuthCode(ctx, domain.AuthCode{
+		CodeHash:    "code-hash-expired",
+		ClientID:    clientID,
+		UserID:      userID,
+		RedirectURI: "http://localhost:5173/callback",
+		Scope:       "read",
+		ExpiresAt:   now.Add(-5 * time.Minute),
+		CreatedAt:   now.Add(-10 * time.Minute),
+	})
+	deletedCodes, err := oauthRepo.DeleteExpiredAuthCodes(ctx, now)
+	if err != nil || deletedCodes < 1 {
+		t.Fatalf("DeleteExpiredAuthCodes failed: deleted=%d err=%v", deletedCodes, err)
+	}
+
+	// Refresh tokens: save, find, revoke, delete expired
+	err = tokenRepo.Save(ctx, domain.RefreshToken{
+		ID:        uuid.NewString(),
+		TokenHash: "refresh-hash-active",
+		UserID:    userID,
+		ClientID:  clientID,
+		ExpiresAt: now.Add(24 * time.Hour),
+		CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("Save refresh token: %v", err)
+	}
+	foundTok, err := tokenRepo.FindByHash(ctx, "refresh-hash-active")
+	if err != nil || foundTok.RevokedAt != nil {
+		t.Fatalf("FindByHash active token failed: tok=%+v err=%v", foundTok, err)
+	}
+	if err := tokenRepo.RevokeByHash(ctx, "refresh-hash-active"); err != nil {
+		t.Fatalf("RevokeByHash: %v", err)
+	}
+	revokedTok, err := tokenRepo.FindByHash(ctx, "refresh-hash-active")
+	if err != nil || revokedTok.RevokedAt == nil {
+		t.Fatalf("expected RevokedAt to be set, got tok=%+v err=%v", revokedTok, err)
+	}
+
+	_ = tokenRepo.Save(ctx, domain.RefreshToken{
+		ID:        uuid.NewString(),
+		TokenHash: "refresh-hash-expired",
+		UserID:    userID,
+		ClientID:  clientID,
+		ExpiresAt: now.Add(-1 * time.Hour),
+		CreatedAt: now.Add(-2 * time.Hour),
+	})
+	deletedToks, err := tokenRepo.DeleteExpired(ctx, now)
+	if err != nil || deletedToks < 1 {
+		t.Fatalf("DeleteExpired refresh tokens failed: deleted=%d err=%v", deletedToks, err)
+	}
+
+	// 4. AuditLogRepository: Record & List with filters
+	err = auditRepo.Record(ctx, domain.AuditLog{
+		ID:         uuid.NewString(),
+		ActorID:    userID,
+		Action:     "user.role_updated",
+		TargetType: "user",
+		TargetID:   userID,
+		RequestID:  "req-123",
+		IPAddress:  "127.0.0.1",
+		Metadata:   map[string]any{"role": "admin"},
+		CreatedAt:  now,
+	})
+	if err != nil {
+		t.Fatalf("Record audit log: %v", err)
+	}
+	logs, totalLogs, err := auditRepo.List(ctx, domain.AuditLogFilter{
+		Limit:   10,
+		Offset:  0,
+		Action:  "user.role_updated",
+		ActorID: userID,
+	})
+	if err != nil || totalLogs != 1 || len(logs) != 1 || logs[0].RequestID != "req-123" {
+		t.Fatalf("List audit logs failed: len=%d total=%d err=%v", len(logs), totalLogs, err)
+	}
+
+	// 5. JobRepository: Enqueue, CountPending, ClaimNext (FOR UPDATE SKIP LOCKED), MarkFailed retry, MarkCompleted
+	payload, _ := json.Marshal(map[string]string{"email": "alice@example.com"})
+	jobID := uuid.NewString()
+	_, err = jobRepo.Enqueue(ctx, domain.Job{
+		ID:          jobID,
+		Kind:        "email.welcome",
+		Payload:     payload,
+		Status:      domain.JobStatusPending,
+		Attempts:    0,
+		MaxAttempts: 3,
+		RunAt:       now.Add(-time.Second),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue job: %v", err)
+	}
+
+	pending, err := jobRepo.CountPending(ctx)
+	if err != nil || pending != 1 {
+		t.Fatalf("CountPending expected 1, got %d (err=%v)", pending, err)
+	}
+
+	claimed, ok, err := jobRepo.ClaimNext(ctx, now)
+	if err != nil || !ok || claimed.ID != jobID || claimed.Attempts != 1 {
+		t.Fatalf("ClaimNext failed: ok=%v job=%+v err=%v", ok, claimed, err)
+	}
+
+	// No other job should be claimable while this one is processing.
+	if _, ok2, err := jobRepo.ClaimNext(ctx, now); err != nil || ok2 {
+		t.Fatalf("expected no second job to be claimed, ok=%v err=%v", ok2, err)
+	}
+
+	// Retry scheduling via MarkFailed
+	retryAt := now.Add(time.Second)
+	if err := jobRepo.MarkFailed(ctx, jobID, "temporary SMTP error", &retryAt, now); err != nil {
+		t.Fatalf("MarkFailed: %v", err)
+	}
+	retried, ok, err := jobRepo.ClaimNext(ctx, now.Add(2*time.Second))
+	if err != nil || !ok || retried.ID != jobID || retried.Attempts != 2 {
+		t.Fatalf("ClaimNext after retry failed: ok=%v job=%+v err=%v", ok, retried, err)
+	}
+
+	// Complete job
+	if err := jobRepo.MarkCompleted(ctx, jobID, now.Add(3*time.Second)); err != nil {
+		t.Fatalf("MarkCompleted: %v", err)
+	}
+	pendingAfter, err := jobRepo.CountPending(ctx)
+	if err != nil || pendingAfter != 0 {
+		t.Fatalf("CountPending after completion expected 0, got %d (err=%v)", pendingAfter, err)
+	}
+}

@@ -52,18 +52,52 @@ func (h *handlers) readyz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
-	if h.openAPIPath == "" {
-		writeError(w, r, apperr.NotFound("OpenAPI file is not configured."))
-		return
+	candidates := []string{
+		h.openAPIPath,
+		"../contracts/openapi.yaml",
+		"./contracts/openapi.yaml",
+		"../../contracts/openapi.yaml",
+		"../../../contracts/openapi.yaml",
+		"../../../../contracts/openapi.yaml",
 	}
-	data, err := os.ReadFile(h.openAPIPath)
-	if err != nil {
+	var data []byte
+	var err error
+	for _, p := range candidates {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		data, err = os.ReadFile(p)
+		if err == nil {
+			break
+		}
+	}
+	if len(data) == 0 {
 		writeError(w, r, apperr.NotFound("OpenAPI file not found."))
 		return
 	}
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+const scalarDocsHTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>hg-unified API Docs</title>
+  </head>
+  <body>
+    <script id="api-reference" data-url="/openapi.yaml"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+  </body>
+</html>
+`
+
+func (h *handlers) serveDocs(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(scalarDocsHTML))
 }
 
 func (h *handlers) signUp(w http.ResponseWriter, r *http.Request) {

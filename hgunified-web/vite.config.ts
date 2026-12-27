@@ -1,21 +1,22 @@
 import { fileURLToPath, URL } from "node:url";
-import { defineConfig } from "vite";
-import vue from "@vitejs/plugin-vue";
 import tailwindcss from "@tailwindcss/vite";
+import vue from "@vitejs/plugin-vue";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
   resolve: {
     alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url))
-    }
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    },
   },
   server: {
     port: 5173,
-    host: true
+    host: true,
   },
   test: {
     environment: "node",
-    globals: true
-  }
+    globals: true,
+    exclude: ["node_modules/**", "dist/**", "e2e/**"],
+  },
 });

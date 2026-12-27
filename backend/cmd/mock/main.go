@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,7 +29,8 @@ import (
 func main() {
 	port := envOr("PORT", "8081")
 	grpcPort := envOr("GRPC_PORT", "50052")
-	openAPIPath := envOr("OPENAPI_PATH", "../contracts/openapi.yaml")
+	openAPIPath := envOr("OPENAPI_SPEC_PATH", envOr("OPENAPI_PATH", "../contracts/openapi.yaml"))
+	enableDocs := envBool("ENABLE_DOCS", true)
 	origins := strings.Split(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000"), ",")
 
 	log := logger.New("info", "development")
@@ -79,6 +81,7 @@ func main() {
 		RateLimitPerMinute: 600,
 		MockMode:           true,
 		OpenAPIPath:        openAPIPath,
+		EnableDocs:         enableDocs,
 	})
 
 	httpServer := &http.Server{
@@ -96,6 +99,9 @@ func main() {
 
 	fmt.Printf("\nLocal fake Go backend is running (in-memory, remembers changes until stopped)\n")
 	fmt.Printf("  HTTP:    http://localhost:%s\n", port)
+	if enableDocs {
+		fmt.Printf("  Docs:    http://localhost:%s/docs\n", port)
+	}
 	fmt.Printf("  Metrics: http://localhost:%s/metrics\n", port)
 	fmt.Printf("  gRPC:    localhost:%s\n", grpcPort)
 	fmt.Printf("  Admin login:  %s / %s (role: admin)\n", memory.AdminUserEmail, memory.AdminUserPassword)
@@ -134,4 +140,16 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fallback
+	}
+	return b
 }

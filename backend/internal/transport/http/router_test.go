@@ -295,3 +295,63 @@ func TestRateLimitEnforcement(t *testing.T) {
 		t.Fatalf("expected 429 after exceeding rate limit, got %d", rec.Code)
 	}
 }
+
+func TestDocsEndpointEnabledAndDisabled(t *testing.T) {
+	store, err := memory.NewSeededStore()
+	if err != nil {
+		t.Fatalf("seed store: %v", err)
+	}
+	jwt, err := security.NewEphemeralJWTManager("test-docs", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("jwt: %v", err)
+	}
+	auditSvc := audituc.NewService(store.AuditRepo(), nil)
+	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwt, 24*time.Hour).WithAudit(auditSvc)
+	userSvc := useruc.NewService(store).WithAudit(auditSvc)
+	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc)
+
+	build := func(enableDocs bool) http.Handler {
+		return httptransport.NewRouter(httptransport.RouterOptions{
+			JWT:                jwt,
+			AuthService:        authSvc,
+			UserService:        userSvc,
+			PostService:        postSvc,
+			AuditService:       auditSvc,
+			RateLimitPerMinute: 120,
+			EnableDocs:         enableDocs,
+		})
+	}
+
+	// Enabled: /docs returns 200 HTML with Scalar and /openapi.yaml returns 200 YAML.
+	enabled := build(true)
+	docsRec := doJSON(t, enabled, http.MethodGet, "/docs", nil, nil)
+	if docsRec.Code != http.StatusOK {
+		t.Fatalf("GET /docs enabled expected 200, got %d", docsRec.Code)
+	}
+	if ct := docsRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("GET /docs expected text/html content type, got %q", ct)
+	}
+	if !strings.Contains(docsRec.Body.String(), "@scalar/api-reference") || !strings.Contains(docsRec.Body.String(), "/openapi.yaml") {
+		t.Fatalf("GET /docs missing Scalar reference or OpenAPI URL")
+	}
+	if csp := docsRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "https://cdn.jsdelivr.net") {
+		t.Fatalf("GET /docs expected Scalar CDN in CSP, got %q", csp)
+	}
+
+	specRec := doJSON(t, enabled, http.MethodGet, "/openapi.yaml", nil, nil)
+	if specRec.Code != http.StatusOK {
+		t.Fatalf("GET /openapi.yaml enabled expected 200, got %d: %s", specRec.Code, specRec.Body.String())
+	}
+	if !strings.Contains(specRec.Body.String(), "openapi: 3.1") {
+		t.Fatalf("GET /openapi.yaml did not return expected OpenAPI 3.1 spec")
+	}
+
+	// Disabled: /docs and /openapi.yaml both return 404.
+	disabled := build(false)
+	if rec := doJSON(t, disabled, http.MethodGet, "/docs", nil, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /docs disabled expected 404, got %d", rec.Code)
+	}
+	if rec := doJSON(t, disabled, http.MethodGet, "/openapi.yaml", nil, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /openapi.yaml disabled expected 404, got %d", rec.Code)
+	}
+}

@@ -115,6 +115,7 @@ func main() {
 		RateLimitPerMinute: cfg.RateLimitPerMinute,
 		MockMode:           false,
 		OpenAPIPath:        cfg.OpenAPIPath,
+		EnableDocs:         cfg.EnableDocs,
 	})
 
 	httpServer := &http.Server{

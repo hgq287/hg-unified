@@ -1,0 +1,65 @@
+{
+  "nav": {
+    "dashboard": "Dashboard",
+    "posts": "Posts",
+    "profile": "Profile",
+    "signOut": "Sign out",
+    "darkMode": "Dark mode",
+    "lightMode": "Light mode",
+    "language": "Language"
+  },
+  "auth": {
+    "signInTitle": "Sign in",
+    "signInSubtitle": "Use your account to open the dashboard and manage posts.",
+    "signInButton": "Sign in",
+    "signUpTitle": "Create account",
+    "signUpSubtitle": "Sign up to start writing and managing posts.",
+    "signUpButton": "Create account",
+    "needAccount": "Need an account?",
+    "createOne": "Create one",
+    "haveAccount": "Already have an account?",
+    "mockHint": "Mock mode is on. Demo login is pre-filled: demo@example.com / DemoPass123!",
+    "email": "Email",
+    "password": "Password",
+    "fullName": "Full name",
+    "signedInToast": "Signed in successfully.",
+    "signedUpToast": "Account created. Welcome!",
+    "signedOutToast": "Signed out.",
+    "unreachableError": "Could not reach the backend server."
+  },
+  "dashboard": {
+    "welcome": "Welcome back, {name}",
+    "friend": "friend",
+    "subtitle": "Quick overview of your backend connection and workspace.",
+    "backendStatus": "Backend status",
+    "online": "Online",
+    "offline": "Offline",
+    "checking": "Checking...",
+    "apiMode": "API mode",
+    "localMock": "Local Mock",
+    "realApi": "Real Go API",
+    "modeHint": "Change via VITE_API_MODE in .env",
+    "totalPosts": "Total posts",
+    "managePosts": "Manage posts"
+  },
+  "profile": {
+    "title": "Profile",
+    "subtitle": "Update your display name and email address.",
+    "save": "Save changes",
+    "savedToast": "Profile saved."
+  },
+  "posts": {
+    "title": "Posts",
+    "subtitle": "Create, edit, search, and delete posts through the API.",
+    "createdToast": "Post created.",
+    "updatedToast": "Post updated.",
+    "deletedToast": "Post deleted."
+  },
+  "notFound": {
+    "code": "404",
+    "title": "Page not found",
+    "description": "The page you are looking for does not exist or may have moved.",
+    "backHome": "Back to Dashboard",
+    "backSignIn": "Go to Sign in"
+  }
+}

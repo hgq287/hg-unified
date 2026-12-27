@@ -16,7 +16,7 @@ export const authApi = {
   async signUp(input: SignUpInput): Promise<AuthPayload> {
     const res = await apiClient.request<DataResponse<AuthPayload>>("/v1/auth/signup", {
       method: "POST",
-      body: input
+      body: input,
     });
     return res.data;
   },
@@ -24,7 +24,7 @@ export const authApi = {
   async signIn(input: SignInInput): Promise<AuthPayload> {
     const res = await apiClient.request<DataResponse<AuthPayload>>("/v1/auth/signin", {
       method: "POST",
-      body: input
+      body: input,
     });
     return res.data;
   },
@@ -32,14 +32,14 @@ export const authApi = {
   async signOut(refreshToken: string): Promise<void> {
     await apiClient.request<void>("/v1/auth/signout", {
       method: "POST",
-      body: { refresh_token: refreshToken }
+      body: { refresh_token: refreshToken },
     });
   },
 
   async getMe(): Promise<User> {
     const res = await apiClient.request<DataResponse<User>>("/v1/users/me", {
       method: "GET",
-      auth: true
+      auth: true,
     });
     return res.data;
   },
@@ -48,8 +48,8 @@ export const authApi = {
     const res = await apiClient.request<DataResponse<User>>("/v1/users/me", {
       method: "PUT",
       body: input,
-      auth: true
+      auth: true,
     });
     return res.data;
-  }
+  },
 };

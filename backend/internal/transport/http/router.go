@@ -30,6 +30,7 @@ type RouterOptions struct {
 	RateLimitPerMinute int
 	MockMode           bool
 	OpenAPIPath        string
+	EnableDocs         bool
 }
 
 // NewRouter builds the HTTP handler shared by both cmd/api and cmd/mock.
@@ -60,7 +61,10 @@ func NewRouter(opts RouterOptions) http.Handler {
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /readyz", h.readyz)
 	mux.Handle("GET /metrics", metrics.Handler())
-	mux.HandleFunc("GET /openapi.yaml", h.serveOpenAPI)
+	if opts.EnableDocs {
+		mux.HandleFunc("GET /docs", h.serveDocs)
+		mux.HandleFunc("GET /openapi.yaml", h.serveOpenAPI)
+	}
 
 	// Auth
 	mux.HandleFunc("POST /v1/auth/signup", h.signUp)
