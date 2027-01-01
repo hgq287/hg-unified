@@ -291,7 +291,8 @@ paths:
   /v1/posts:
     get:
       tags: [Posts]
-      summary: List posts with optional filters and pagination
+      summary: List published posts with optional search and pagination
+      description: Public endpoint that returns only published posts. Use GET /v1/posts/mine to read drafts.
       parameters:
         - name: limit
           in: query
@@ -351,6 +352,48 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /v1/posts/mine:
+    get:
+      tags: [Posts]
+      summary: List posts and drafts for the signed-in user
+      description: Members see their own published posts and drafts. Admins see posts and drafts from all authors.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
+        - name: published
+          in: query
+          schema:
+            type: boolean
+        - name: search
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated list of posts visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostListResponse"
+        "401":
+          description: Missing or invalid access token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/posts/{id}:
     parameters:
       - name: id
@@ -361,6 +404,7 @@ paths:
     get:
       tags: [Posts]
       summary: Get one post by ID
+      description: Published posts are public. Draft posts require a Bearer token from the author or an admin.
       responses:
         "200":
           description: Post found
@@ -597,6 +641,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  # +gen:feature-paths
+
 components:
   securitySchemes:
     BearerAuth:
@@ -876,3 +922,4 @@ components:
             $ref: "#/components/schemas/AuditLog"
         pagination:
           $ref: "#/components/schemas/Pagination"
+    # +gen:feature-schemas

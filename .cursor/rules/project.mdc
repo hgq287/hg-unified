@@ -1,0 +1,11 @@
+---
+description: Core repository rules and workflow for hg-unified
+alwaysApply: true
+---
+
+Follow the architecture, commands, and testing checklist in `AGENTS.md`.
+
+- Keep comments, READMEs, and docs in simple, natural English without em dashes, en dashes as punctuation, or semicolons in prose.
+- Keep `contracts/openapi.yaml` and `hgunified-web/src/shared/api/generated.ts` in sync with `make api-gen`.
+- Never commit secrets, `.env` files, or private keys.
+- Leave `// +gen:feature-*` and `# +gen:feature-*` markers intact so `make feature` continues to work.

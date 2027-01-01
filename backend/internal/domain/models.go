@@ -47,6 +47,7 @@ type PostFilter struct {
 	Offset    int
 	Published *bool
 	Search    string
+	AuthorID  string
 }
 
 // AuditLog records an important security or data change event.

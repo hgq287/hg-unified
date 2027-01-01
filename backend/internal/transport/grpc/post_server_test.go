@@ -106,11 +106,14 @@ func TestPostServiceGRPC(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stream recv: %v", err)
 		}
+		if item.GetPost().GetId() == "aaaa3333-3333-4333-8333-333333333333" {
+			t.Fatal("expected unpublished draft post to be excluded from gRPC GetPosts")
+		}
 		if item.GetPost().GetId() != "" {
 			count++
 		}
 	}
-	if count < 5 {
-		t.Fatalf("expected at least 5 streamed posts (4 seeded + 1 created), got %d", count)
+	if count != 4 {
+		t.Fatalf("expected 4 streamed published posts (3 seeded published + 1 created), got %d", count)
 	}
 }

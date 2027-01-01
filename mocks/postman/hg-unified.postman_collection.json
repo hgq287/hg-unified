@@ -1620,6 +1620,87 @@
           ]
         },
         {
+          "name": "List my posts and drafts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Includes caller drafts\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.data).to.be.an(\"array\");",
+                  "  pm.expect(body.data.length).to.be.greaterThan(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/posts/mine?published=false&limit=20&offset=0",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "posts",
+                "mine"
+              ],
+              "query": [
+                {
+                  "key": "published",
+                  "value": "false"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "offset",
+                  "value": "0"
+                }
+              ]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"data\": [\n    {\n      \"id\": \"aaaa3333-3333-4333-8333-333333333333\",\n      \"title\": \"Draft: Notes for our next release\",\n      \"content\": \"Working checklist: add more endpoints, review Postman mock examples, and connect CI checks.\",\n      \"published\": false,\n      \"author_id\": \"11111111-1111-4111-8111-111111111111\",\n      \"created_at\": \"2026-01-01T10:00:00Z\",\n      \"updated_at\": \"2026-01-01T10:00:00Z\"\n    }\n  ],\n  \"pagination\": {\n    \"limit\": 20,\n    \"offset\": 0,\n    \"total\": 1\n  }\n}"
+            },
+            {
+              "name": "401 Unauthorized",
+              "status": "Unauthorized",
+              "code": 401,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"error\": {\n    \"code\": \"unauthorized\",\n    \"message\": \"Missing Bearer access token.\",\n    \"request_id\": \"req-demo-401\"\n  }\n}"
+            }
+          ]
+        },
+        {
           "name": "Create post",
           "request": {
             "method": "POST",

@@ -14,6 +14,7 @@ import (
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
+	// +gen:feature-imports
 )
 
 // ReadinessCheck checks whether backing dependencies (like Postgres) are ready.
@@ -24,6 +25,7 @@ type handlers struct {
 	users       *useruc.Service
 	posts       *postuc.Service
 	audit       *audituc.Service
+	// +gen:feature-handler-fields
 	readyCheck  ReadinessCheck
 	mode        string
 	openAPIPath string
@@ -238,6 +240,31 @@ func (h *handlers) listPosts(w http.ResponseWriter, r *http.Request) {
 	writePaginated(w, posts, limit, offset, total)
 }
 
+func (h *handlers) listMyPosts(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := domain.PostFilter{
+		Limit:  parseIntQuery(q.Get("limit"), 20),
+		Offset: parseIntQuery(q.Get("offset"), 0),
+		Search: q.Get("search"),
+	}
+	if rawPub := strings.TrimSpace(q.Get("published")); rawPub != "" {
+		b, err := strconv.ParseBool(rawPub)
+		if err != nil {
+			writeError(w, r, apperr.BadRequest("published must be true or false."))
+			return
+		}
+		filter.Published = &b
+	}
+
+	posts, total, err := h.posts.ListMine(r.Context(), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	limit, offset := clampPagination(filter.Limit, filter.Offset)
+	writePaginated(w, posts, limit, offset, total)
+}
+
 func (h *handlers) createPost(w http.ResponseWriter, r *http.Request) {
 	var in postuc.CreateInput
 	if err := decodeJSON(r, &in); err != nil {
@@ -253,7 +280,7 @@ func (h *handlers) createPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) getPost(w http.ResponseWriter, r *http.Request) {
-	p, err := h.posts.GetByID(r.Context(), r.PathValue("id"))
+	p, err := h.posts.GetByIDForActor(r.Context(), r.PathValue("id"), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()))
 	if err != nil {
 		writeError(w, r, err)
 		return

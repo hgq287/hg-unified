@@ -59,6 +59,10 @@ func (r *PostRepository) List(ctx context.Context, filter domain.PostFilter) ([]
 		args = append(args, *filter.Published)
 		where = append(where, fmt.Sprintf("published = $%d", len(args)))
 	}
+	if filter.AuthorID != "" {
+		args = append(args, filter.AuthorID)
+		where = append(where, fmt.Sprintf("author_id = $%d", len(args)))
+	}
 	if filter.Search != "" {
 		args = append(args, "%"+filter.Search+"%")
 		where = append(where, fmt.Sprintf("(title ILIKE $%d OR content ILIKE $%d)", len(args), len(args)))

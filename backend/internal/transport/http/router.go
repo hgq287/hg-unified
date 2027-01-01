@@ -13,6 +13,7 @@ import (
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
+	// +gen:feature-imports
 )
 
 // RouterOptions wires dependencies and middleware settings into the HTTP router.
@@ -23,10 +24,12 @@ type RouterOptions struct {
 	UserService        *useruc.Service
 	PostService        *postuc.Service
 	AuditService       *audituc.Service
+	// +gen:feature-router-options
 	CacheStore         cache.Store
 	Metrics            *telemetry.Metrics
 	ReadyCheck         ReadinessCheck
 	AllowedOrigins     []string
+	TrustedProxies     []string
 	RateLimitPerMinute int
 	MockMode           bool
 	OpenAPIPath        string
@@ -45,11 +48,14 @@ func NewRouter(opts RouterOptions) http.Handler {
 		metrics = telemetry.NewMetrics()
 	}
 
+	trusted := parseTrustedProxies(opts.TrustedProxies)
+
 	h := &handlers{
 		auth:        opts.AuthService,
 		users:       opts.UserService,
 		posts:       opts.PostService,
 		audit:       opts.AuditService,
+		// +gen:feature-handlers-init
 		readyCheck:  opts.ReadyCheck,
 		mode:        mode,
 		openAPIPath: opts.OpenAPIPath,
@@ -57,7 +63,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 
 	mux := http.NewServeMux()
 
-	// Health, metrics & docs
+	// Health, metrics, and docs
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /readyz", h.readyz)
 	mux.Handle("GET /metrics", metrics.Handler())
@@ -82,15 +88,18 @@ func NewRouter(opts RouterOptions) http.Handler {
 
 	// Posts
 	mux.HandleFunc("GET /v1/posts", h.listPosts)
+	mux.HandleFunc("GET /v1/posts/mine", requireAuth(opts.JWT, h.listMyPosts))
 	mux.HandleFunc("POST /v1/posts", requireAuth(opts.JWT, h.createPost))
-	mux.HandleFunc("GET /v1/posts/{id}", h.getPost)
+	mux.HandleFunc("GET /v1/posts/{id}", optionalAuth(opts.JWT, h.getPost))
 	mux.HandleFunc("PUT /v1/posts/{id}", requireAuth(opts.JWT, h.updatePost))
 	mux.HandleFunc("DELETE /v1/posts/{id}", requireAuth(opts.JWT, h.deletePost))
 
-	// Admin (RBAC: admin role required)
-	mux.HandleFunc("GET /v1/admin/users", requireAuth(opts.JWT, RequireRole(h.adminListUsers, domain.RoleAdmin)))
-	mux.HandleFunc("PATCH /v1/admin/users/{id}/role", requireAuth(opts.JWT, RequireRole(h.adminUpdateUserRole, domain.RoleAdmin)))
-	mux.HandleFunc("GET /v1/admin/audit-logs", requireAuth(opts.JWT, RequireRole(h.adminListAuditLogs, domain.RoleAdmin)))
+	// Admin (RBAC: live admin role checked against database)
+	mux.HandleFunc("GET /v1/admin/users", requireAuth(opts.JWT, RequireRole(opts.UserService, h.adminListUsers, domain.RoleAdmin)))
+	mux.HandleFunc("PATCH /v1/admin/users/{id}/role", requireAuth(opts.JWT, RequireRole(opts.UserService, h.adminUpdateUserRole, domain.RoleAdmin)))
+	mux.HandleFunc("GET /v1/admin/audit-logs", requireAuth(opts.JWT, RequireRole(opts.UserService, h.adminListAuditLogs, domain.RoleAdmin)))
+
+	// +gen:feature-routes
 
 	// JSON fallback for unknown paths
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +110,7 @@ func NewRouter(opts RouterOptions) http.Handler {
 	if opts.MockMode {
 		handler = mockControlMiddleware(handler)
 	}
-	handler = rateLimitMiddleware(opts.RateLimitPerMinute, opts.CacheStore)(handler)
+	handler = rateLimitMiddleware(opts.RateLimitPerMinute, opts.CacheStore, trusted)(handler)
 	handler = corsMiddleware(opts.AllowedOrigins)(handler)
 	handler = securityHeadersMiddleware(handler)
 	handler = metricsMiddleware(metrics)(handler)
@@ -110,6 +119,6 @@ func NewRouter(opts RouterOptions) http.Handler {
 		handler = recoverMiddleware(opts.Logger)(handler)
 	}
 	handler = tracingMiddleware(handler)
-	handler = requestIDMiddleware(handler)
+	handler = requestIDMiddleware(trusted)(handler)
 	return handler
 }

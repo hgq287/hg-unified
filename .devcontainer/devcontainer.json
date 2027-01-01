@@ -1,0 +1,32 @@
+{
+  "name": "hg-unified",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+  },
+  "forwardPorts": [5173, 8080, 8081, 50051, 5432],
+  "portsAttributes": {
+    "5173": { "label": "Web (Vite)" },
+    "8080": { "label": "Go API" },
+    "8081": { "label": "Go Mock API" },
+    "50051": { "label": "gRPC" },
+    "5432": { "label": "Postgres" }
+  },
+  "postCreateCommand": "bash -lc './scripts/gen-keys.sh && ([ -f backend/.env ] || cp backend/.env.example backend/.env) && ([ -f hgunified-web/.env.local ] || cp hgunified-web/.env.example hgunified-web/.env.local) && (cd backend && go mod download) && (cd hgunified-web && npm ci) && go install github.com/air-verse/air@latest'",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go",
+        "Vue.volar",
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "bradlc.vscode-tailwindcss"
+      ]
+    }
+  }
+}

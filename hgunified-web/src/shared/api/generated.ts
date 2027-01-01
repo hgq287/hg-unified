@@ -524,7 +524,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List posts with optional filters and pagination */
+        /**
+         * List published posts with optional search and pagination
+         * @description Public endpoint that returns only published posts. Use GET /v1/posts/mine to read drafts.
+         */
         get: {
             parameters: {
                 query?: {
@@ -600,6 +603,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/posts/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List posts and drafts for the signed-in user
+         * @description Members see their own published posts and drafts. Admins see posts and drafts from all authors.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                    offset?: number;
+                    published?: boolean;
+                    search?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated list of posts visible to the caller */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PostListResponse"];
+                    };
+                };
+                /** @description Missing or invalid access token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/posts/{id}": {
         parameters: {
             query?: never;
@@ -609,7 +665,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** Get one post by ID */
+        /**
+         * Get one post by ID
+         * @description Published posts are public. Draft posts require a Bearer token from the author or an admin.
+         */
         get: {
             parameters: {
                 query?: never;

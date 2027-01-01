@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [master, main, develop]
   pull_request:
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
           working-directory: backend
           version: v1.64
       - run: go test -race -count=1 ./...
-      - run: go build ./cmd/api ./cmd/mock ./cmd/seed ./cmd/worker
+      - run: go build ./cmd/api ./cmd/mock ./cmd/seed ./cmd/worker ./cmd/migrate ./cmd/createadmin
 
   postgres-integration:
     runs-on: ubuntu-latest
@@ -95,3 +95,19 @@ jobs:
       - run: npm run format:check
       - run: npm run test
       - run: npm run build
+
+  generator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: hgunified-web/package-lock.json
+      - name: Test full-stack feature generator on a temp copy
+        run: ./scripts/test-generator.sh

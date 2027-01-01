@@ -292,6 +292,9 @@ func (r *postRepo) List(_ context.Context, filter domain.PostFilter) ([]domain.P
 	searchLower := strings.ToLower(filter.Search)
 	matched := make([]domain.Post, 0, len(r.s.posts))
 	for _, p := range r.s.posts {
+		if filter.AuthorID != "" && p.AuthorID != filter.AuthorID {
+			continue
+		}
 		if filter.Published != nil && p.Published != *filter.Published {
 			continue
 		}

@@ -82,3 +82,49 @@ func TestPostCRUDAndOwnership(t *testing.T) {
 		t.Fatalf("expected cache entry to be invalidated on delete, got %v", err)
 	}
 }
+
+func TestDraftPrivacyAndListMine(t *testing.T) {
+	store, err := memory.NewSeededStore()
+	if err != nil {
+		t.Fatalf("seed store: %v", err)
+	}
+	svc := postuc.NewService(store.PostRepo())
+	ctx := context.Background()
+
+	draftID := "aaaa3333-3333-4333-8333-333333333333"
+
+	// Public GetByID hides drafts.
+	if _, err := svc.GetByID(ctx, draftID); err == nil {
+		t.Fatal("expected public GetByID to hide draft post")
+	}
+	// Another member cannot read DemoUser's draft.
+	if _, err := svc.GetByIDForActor(ctx, draftID, memory.SecondUserID, domain.RoleMember); err == nil {
+		t.Fatal("expected another member to be blocked from reading draft")
+	}
+	// Author can read their own draft.
+	if got, err := svc.GetByIDForActor(ctx, draftID, memory.DemoUserID, domain.RoleMember); err != nil || got.ID != draftID {
+		t.Fatalf("expected author to read draft, got id=%q err=%v", got.ID, err)
+	}
+	// Admin can read any draft.
+	if got, err := svc.GetByIDForActor(ctx, draftID, memory.AdminUserID, domain.RoleAdmin); err != nil || got.ID != draftID {
+		t.Fatalf("expected admin to read draft, got id=%q err=%v", got.ID, err)
+	}
+
+	// Public List returns only published posts even when published=false is requested.
+	pubFalse := false
+	items, total, err := svc.List(ctx, domain.PostFilter{Limit: 20, Published: &pubFalse})
+	if err != nil || total != 0 || len(items) != 0 {
+		t.Fatalf("expected public List with published=false to return empty, got len=%d total=%d err=%v", len(items), total, err)
+	}
+
+	// ListMine returns drafts for the author.
+	mine, mineTotal, err := svc.ListMine(ctx, memory.DemoUserID, domain.RoleMember, domain.PostFilter{Limit: 20, Published: &pubFalse})
+	if err != nil || mineTotal != 1 || len(mine) != 1 || mine[0].ID != draftID {
+		t.Fatalf("expected author ListMine to return their draft, got len=%d total=%d err=%v", len(mine), mineTotal, err)
+	}
+	// Another member's ListMine does not include DemoUser's draft.
+	other, otherTotal, err := svc.ListMine(ctx, memory.SecondUserID, domain.RoleMember, domain.PostFilter{Limit: 20, Published: &pubFalse})
+	if err != nil || otherTotal != 0 || len(other) != 0 {
+		t.Fatalf("expected other member ListMine to return 0 drafts, got len=%d total=%d err=%v", len(other), otherTotal, err)
+	}
+}
