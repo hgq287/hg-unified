@@ -1,23 +1,25 @@
 # Backend (Go)
 
-Clean-architecture Go backend with REST and gRPC APIs, role-based access control (RBAC), audit logs, Prometheus metrics, OpenTelemetry tracing, a background worker, optional Redis caching/rate limiting, and a stateful local mock server.
+Clean-architecture Go backend with REST and gRPC APIs, role-based access control (RBAC), audit logs, Prometheus metrics, OpenTelemetry tracing, a background worker, optional Redis caching and rate limiting, and a stateful local mock server.
 
 ## Folder layout
 
-- `cmd/api` — Real server backed by Postgres (REST on `:8080`, gRPC on `:50051`).
-- `cmd/mock` — Local fake server backed by an in-memory store (REST on `:8081`, gRPC on `:50052`). Remembers all changes while running.
-- `cmd/seed` — Seeds Postgres with admin and member demo accounts, a sample post, and an OAuth client.
-- `cmd/worker` — Background job worker for welcome emails, webhooks, and cleaning up expired tokens.
-- `internal/config` — Environment variable loader with startup validation.
-- `internal/domain` — Pure data models and repository interfaces (no framework imports).
-- `internal/usecase` — Business rules for `auth`, `user`, `post`, and `audit`.
-- `internal/repository/postgres` — Postgres repositories using `pgx/v5` (including `FOR UPDATE SKIP LOCKED` job claiming).
-- `internal/repository/memory` — Thread-safe in-memory repositories for `cmd/mock` and tests.
-- `internal/transport/http` — HTTP router, RBAC/tracing/metrics/rate-limit middleware, and JSON handlers.
-- `internal/transport/grpc` — `PostService` gRPC server with RS256 auth and tracing interceptors.
-- `internal/worker` — Background job runner with retries, exponential backoff, and built-in handlers.
-- `internal/platform` — Shared helpers (logging, errors, Postgres pool/migrations, JWT, bcrypt, cache/Redis, telemetry).
-- `migrations` — Embedded SQL migrations tracked in `schema_migrations`.
+- `cmd/api`: Real server backed by Postgres (REST on `:8080`, gRPC on `:50051`).
+- `cmd/mock`: Local fake server backed by an in-memory store (REST on `:8081`, gRPC on `:50052`). Remembers all changes while running.
+- `cmd/migrate`: Runs pending SQL migrations without inserting demo data.
+- `cmd/seed`: Seeds Postgres with local dev demo accounts, a sample post, and an OAuth client. Blocked when `APP_ENV=production`.
+- `cmd/createadmin`: Creates the first real admin account (or promotes an existing user with `--promote`).
+- `cmd/worker`: Background job worker for welcome emails, webhooks, and cleaning up expired tokens.
+- `internal/config`: Environment variable loader (with local `.env` support outside production) and strict startup validation.
+- `internal/domain`: Pure data models and repository interfaces (no framework imports).
+- `internal/usecase`: Business rules for `auth`, `user`, `post`, and `audit`.
+- `internal/repository/postgres`: Postgres repositories using `pgx/v5` (including `FOR UPDATE SKIP LOCKED` job claiming).
+- `internal/repository/memory`: Thread-safe in-memory repositories for `cmd/mock` and tests.
+- `internal/transport/http`: HTTP router, live RBAC, trusted-proxy rate limiting, tracing, metrics, and JSON handlers.
+- `internal/transport/grpc`: `PostService` gRPC server with RS256 auth and tracing interceptors.
+- `internal/worker`: Background job runner with retries, exponential backoff, and starter handlers.
+- `internal/platform`: Shared helpers (logging, errors, Postgres pool and migrations, JWT, bcrypt, cache/Redis, telemetry).
+- `migrations`: Embedded SQL migrations tracked in `schema_migrations`.
 
 ## Quick start (no database needed)
 
@@ -28,14 +30,18 @@ go run ./cmd/mock
 Demo accounts:
 - Admin: `admin@example.com` / `Password123!`
 - Member: `demo@example.com` / `DemoPass123!`
+- Second member: `alex@example.com` / `AlexPass123!`
 
-## Production features
+## Security and production features
 
-- **Roles & permissions (RBAC):** Users have a `role` (`admin` or `member`, stored in the database and inside RS256 access tokens). Admins can access `GET /v1/admin/users`, `PATCH /v1/admin/users/{id}/role`, and `GET /v1/admin/audit-logs`, and can edit or delete any post. Members can only edit or delete their own posts.
-- **Audit logs:** Important events (`auth.signup`, `auth.signin`, `auth.signout`, `user.role_updated`, `post.created`, `post.updated`, `post.deleted`) are recorded automatically with actor ID, target, request ID, and client IP.
-- **Metrics & tracing:** Prometheus metrics are exposed at `GET /metrics` (`http_requests_total`, `http_request_duration_seconds`, `http_requests_in_flight`, `background_jobs_total`, and Go runtime stats). OpenTelemetry tracing attaches an `X-Trace-Id` response header and `trace_id` log field to every request. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export spans to an OTLP collector.
-- **Background worker (`cmd/worker`):** Polls `background_jobs` safely across multiple worker instances, retries failed jobs with exponential backoff, and runs built-in handlers for `email.welcome`, `webhook.dispatch`, and periodic `token.cleanup`.
-- **Optional Redis:** Leave `REDIS_URL` empty to use the built-in in-memory cache and rate limiter. Set `REDIS_URL` (for example `redis://localhost:6379/0`) to share rate limits and short-lived post caches across multiple API instances.
+- **Draft privacy:** Public `GET /v1/posts`, `GET /v1/posts/{id}`, and gRPC `GetPosts` return only published posts. Authenticated authors and admins read drafts through `GET /v1/posts/mine` or `GET /v1/posts/{id}` with a Bearer token.
+- **Roles and permissions (RBAC):** Users have a `role` (`admin` or `member`). Admin routes (`GET /v1/admin/users`, `PATCH /v1/admin/users/{id}/role`, `GET /v1/admin/audit-logs`) check the live database role on every request.
+- **Trusted proxies:** Set `TRUSTED_PROXIES` to a comma-separated list of proxy IPs or CIDRs. When empty, `X-Forwarded-For` and `X-Real-IP` are ignored.
+- **JWT checks:** RS256 access tokens verify signature, issuer (`JWT_ISSUER`), and required expiration (`exp`). Startup checks that the private and public keys match.
+- **Audit logs:** Security and data events (`auth.signup`, `auth.signin`, `auth.signout`, `user.role_updated`, `post.created`, `post.updated`, `post.deleted`) are recorded with actor ID, target, request ID, and client IP.
+- **Metrics and tracing:** Prometheus metrics are served at `GET /metrics`. OpenTelemetry tracing adds `X-Trace-Id` response headers and `trace_id` log fields when tracing is enabled.
+- **Background worker (`cmd/worker`):** Polls `background_jobs` safely across multiple worker instances, retries failed jobs with exponential backoff, and runs starter handlers for `email.welcome` (logs as a drop-in hook for SMTP/Resend/SES), `webhook.dispatch`, and periodic `token.cleanup`.
+- **Optional Redis:** Leave `REDIS_URL` empty to use the built-in in-memory cache (with automatic expired entry cleanup). Set `REDIS_URL` to share rate limits and short-lived post caches across API instances.
 
 ## Running with Postgres
 
@@ -43,33 +49,31 @@ Demo accounts:
    ```bash
    ./scripts/gen-keys.sh
    ```
-2. Copy `.env.example` to `.env` and make sure Postgres is running.
-3. Start the API server (migrations run automatically when `AUTO_MIGRATE=true`):
+2. Copy `.env.example` to `.env` and make sure Postgres is running. Local commands load `backend/.env` automatically when `APP_ENV` is not `production`.
+3. Run migrations (optional when `AUTO_MIGRATE=true`):
+   ```bash
+   go run ./cmd/migrate
+   ```
+4. Start the API server (or use `air -c .air.toml` for hot reload):
    ```bash
    go run ./cmd/api
    ```
-4. Start the background worker in another terminal:
+5. Start the background worker in another terminal:
    ```bash
    go run ./cmd/worker
    ```
-5. Optional: seed demo data:
+6. Optional: seed local demo data or create a real admin:
    ```bash
    go run ./cmd/seed
+   ADMIN_PASSWORD='StrongPassword123!' go run ./cmd/createadmin --email admin@mycompany.com --name "Site Admin"
    ```
 
-## Tests
+## Tests, docs, and linting
 
-```bash
-go vet ./...
-go test -race ./...
-```
-
-## Interactive API docs, linting, and Postgres integration tests
-
-- **Interactive docs (`/docs`):** Both `cmd/api` and `cmd/mock` serve Scalar API Reference at `GET /docs` and the spec at `GET /openapi.yaml` when `ENABLE_DOCS=true` (default outside production). Set `ENABLE_DOCS=false` in production to return `404`.
-- **Go linting:** Configured in `.golangci.yml` (`govet`, `errcheck`, `staticcheck`, `ineffassign`, `unused`, `misspell`). Run `go vet ./...` or `golangci-lint run`.
-- **Real Postgres integration tests:** Tagged with `//go:build integration` in `internal/repository/postgres/integration_test.go`. Run with:
-
-```bash
-TEST_DATABASE_URL="postgres://app:app@127.0.0.1:5432/app_test?sslmode=disable" go test -tags=integration -v ./internal/repository/postgres
-```
+- **Unit tests:** `go vet ./...` and `go test -race ./...`
+- **Interactive docs (`/docs`):** Both `cmd/api` and `cmd/mock` serve Scalar API Reference at `GET /docs` and the spec at `GET /openapi.yaml` when `ENABLE_DOCS=true` (default outside production).
+- **Go linting:** Configured in `.golangci.yml`. Run `go vet ./...` or `golangci-lint run`.
+- **Real Postgres integration tests:**
+  ```bash
+  TEST_DATABASE_URL="postgres://app:app@127.0.0.1:5432/app_test?sslmode=disable" go test -tags=integration -v ./internal/repository/postgres
+  ```

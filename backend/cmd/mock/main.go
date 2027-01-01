@@ -24,6 +24,7 @@ import (
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
+	// +gen:feature-imports
 )
 
 func main() {
@@ -67,6 +68,7 @@ func main() {
 		WithJobs(store.JobRepo())
 	userSvc := useruc.NewService(store).WithAudit(auditSvc)
 	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc).WithCache(cacheStore)
+	// +gen:feature-mock-wiring
 
 	router := httptransport.NewRouter(httptransport.RouterOptions{
 		Logger:             log,
@@ -75,9 +77,11 @@ func main() {
 		UserService:        userSvc,
 		PostService:        postSvc,
 		AuditService:       auditSvc,
+		// +gen:feature-router-wire
 		CacheStore:         cacheStore,
 		Metrics:            metrics,
 		AllowedOrigins:     origins,
+		TrustedProxies:     splitCSV(os.Getenv("TRUSTED_PROXIES")),
 		RateLimitPerMinute: 600,
 		MockMode:           true,
 		OpenAPIPath:        openAPIPath,
@@ -152,4 +156,15 @@ func envBool(key string, fallback bool) bool {
 		return fallback
 	}
 	return b
+}
+
+func splitCSV(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }

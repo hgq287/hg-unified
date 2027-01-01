@@ -3,11 +3,19 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var allowedAppEnvs = map[string]bool{
+	"development": true,
+	"staging":     true,
+	"test":        true,
+	"production":  true,
+}
 
 // Config holds all runtime settings for the API server and background worker.
 type Config struct {
@@ -17,6 +25,7 @@ type Config struct {
 	DatabaseURL              string
 	AutoMigrate              bool
 	CORSAllowedOrigins       []string
+	TrustedProxies           []string
 	LogLevel                 string
 	JWTIssuer                string
 	JWTPrivateKeyPEM         string
@@ -36,10 +45,13 @@ type Config struct {
 	WorkerPollInterval       time.Duration
 }
 
-// Load reads environment variables for the API server and fails fast when required settings are missing.
+// Load reads environment variables for the API server and fails fast when settings are invalid.
 func Load() (Config, error) {
-	cfg := loadRaw()
-	if err := cfg.Validate(); err != nil {
+	if err := LoadDotEnv(".env", "backend/.env"); err != nil {
+		return Config{}, fmt.Errorf("load .env file: %w", err)
+	}
+	cfg, parseErrs := loadRaw()
+	if err := cfg.validateWith(parseErrs, false); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -47,52 +59,126 @@ func Load() (Config, error) {
 
 // LoadWorker reads environment variables for the background worker (no JWT keys needed).
 func LoadWorker() (Config, error) {
-	cfg := loadRaw()
+	if err := LoadDotEnv(".env", "backend/.env"); err != nil {
+		return Config{}, fmt.Errorf("load .env file: %w", err)
+	}
+	cfg, parseErrs := loadRaw()
 	if cfg.OTELServiceName == "hg-unified-api" {
 		cfg.OTELServiceName = "hg-unified-worker"
 	}
-	if err := cfg.ValidateWorker(); err != nil {
+	if err := cfg.validateWith(parseErrs, true); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
 }
 
-func loadRaw() Config {
-	appEnv := envOr("APP_ENV", "development")
+func loadRaw() (Config, []string) {
+	var parseErrs []string
+	appEnv := strings.ToLower(envOr("APP_ENV", "development"))
 	openAPIPath := envOr("OPENAPI_SPEC_PATH", envOr("OPENAPI_PATH", "../contracts/openapi.yaml"))
+	defaultOrigins := "http://localhost:5173,http://localhost:3000"
+	if appEnv == "production" {
+		defaultOrigins = ""
+	}
+	corsRaw, hasCORS := os.LookupEnv("CORS_ALLOWED_ORIGINS")
+	if !hasCORS {
+		corsRaw = defaultOrigins
+	}
+
+	autoMigrate, err := parseEnvBool("AUTO_MIGRATE", true)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	accessTTL, err := parseEnvDuration("ACCESS_TOKEN_TTL", 15*time.Minute)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	refreshTTL, err := parseEnvDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	rateLimit, err := parseEnvInt("RATE_LIMIT_PER_MINUTE", 120)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	enableDocs, err := parseEnvBool("ENABLE_DOCS", appEnv != "production")
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	otelEnabled, err := parseEnvBool("OTEL_ENABLED", true)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	workerConcurrency, err := parseEnvInt("WORKER_CONCURRENCY", 4)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	workerPollInterval, err := parseEnvDuration("WORKER_POLL_INTERVAL", 2*time.Second)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
 	return Config{
 		AppEnv:                   appEnv,
 		HTTPPort:                 envOr("PORT", "8080"),
 		GRPCPort:                 envOr("GRPC_PORT", "50051"),
 		DatabaseURL:              strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		AutoMigrate:              envBool("AUTO_MIGRATE", true),
-		CORSAllowedOrigins:       splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000")),
+		AutoMigrate:              autoMigrate,
+		CORSAllowedOrigins:       splitCSV(corsRaw),
+		TrustedProxies:           splitCSV(os.Getenv("TRUSTED_PROXIES")),
 		LogLevel:                 envOr("LOG_LEVEL", "info"),
 		JWTIssuer:                envOr("JWT_ISSUER", "hg-unified"),
 		JWTPrivateKeyPEM:         strings.TrimSpace(os.Getenv("JWT_PRIVATE_KEY_PEM")),
 		JWTPrivateKeyFile:        strings.TrimSpace(os.Getenv("JWT_PRIVATE_KEY_FILE")),
 		JWTPublicKeyPEM:          strings.TrimSpace(os.Getenv("JWT_PUBLIC_KEY_PEM")),
 		JWTPublicKeyFile:         strings.TrimSpace(os.Getenv("JWT_PUBLIC_KEY_FILE")),
-		AccessTokenTTL:           envDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
-		RefreshTokenTTL:          envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
-		RateLimitPerMinute:       envInt("RATE_LIMIT_PER_MINUTE", 120),
+		AccessTokenTTL:           accessTTL,
+		RefreshTokenTTL:          refreshTTL,
+		RateLimitPerMinute:       rateLimit,
 		OpenAPIPath:              openAPIPath,
-		EnableDocs:               envBool("ENABLE_DOCS", !strings.EqualFold(appEnv, "production")),
+		EnableDocs:               enableDocs,
 		RedisURL:                 strings.TrimSpace(os.Getenv("REDIS_URL")),
-		OTELEnabled:              envBool("OTEL_ENABLED", true),
+		OTELEnabled:              otelEnabled,
 		OTELServiceName:          envOr("OTEL_SERVICE_NAME", "hg-unified-api"),
 		OTELExporterOTLPEndpoint: strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
-		WorkerConcurrency:        envInt("WORKER_CONCURRENCY", 4),
-		WorkerPollInterval:       envDuration("WORKER_POLL_INTERVAL", 2*time.Second),
-	}
+		WorkerConcurrency:        workerConcurrency,
+		WorkerPollInterval:       workerPollInterval,
+	}, parseErrs
 }
 
 // Validate checks that required fields for the API server are present and valid.
 func (c Config) Validate() error {
-	var errs []string
+	return c.validateWith(nil, false)
+}
+
+// ValidateWorker checks that required fields for the background worker are present and valid.
+func (c Config) ValidateWorker() error {
+	return c.validateWith(nil, true)
+}
+
+func (c Config) validateWith(parseErrs []string, workerOnly bool) error {
+	errs := append([]string{}, parseErrs...)
+	env := strings.ToLower(strings.TrimSpace(c.AppEnv))
+	if !allowedAppEnvs[env] {
+		errs = append(errs, fmt.Sprintf("APP_ENV must be one of development, staging, test, or production (got %q)", c.AppEnv))
+	}
 	if c.DatabaseURL == "" {
 		errs = append(errs, "DATABASE_URL is required")
 	}
+
+	if workerOnly {
+		if c.WorkerConcurrency <= 0 {
+			errs = append(errs, "WORKER_CONCURRENCY must be at least 1")
+		}
+		if c.WorkerPollInterval <= 0 {
+			errs = append(errs, "WORKER_POLL_INTERVAL must be positive")
+		}
+		if len(errs) > 0 {
+			return errors.New("invalid worker configuration: " + strings.Join(errs, ", "))
+		}
+		return nil
+	}
+
 	if c.JWTPrivateKeyPEM == "" && c.JWTPrivateKeyFile == "" {
 		errs = append(errs, "JWT_PRIVATE_KEY_PEM or JWT_PRIVATE_KEY_FILE is required (run ./scripts/gen-keys.sh for local dev)")
 	}
@@ -105,28 +191,43 @@ func (c Config) Validate() error {
 	if c.RefreshTokenTTL <= 0 {
 		errs = append(errs, "REFRESH_TOKEN_TTL must be positive")
 	}
+	if c.RateLimitPerMinute < 0 {
+		errs = append(errs, "RATE_LIMIT_PER_MINUTE cannot be negative")
+	}
+	for _, entry := range c.TrustedProxies {
+		if _, err := ParseProxyPrefix(entry); err != nil {
+			errs = append(errs, fmt.Sprintf("TRUSTED_PROXIES entry %q is not a valid IP or CIDR", entry))
+		}
+	}
+	if env == "production" {
+		if len(c.CORSAllowedOrigins) == 0 {
+			errs = append(errs, "CORS_ALLOWED_ORIGINS must list at least one https origin in production")
+		}
+		for _, origin := range c.CORSAllowedOrigins {
+			if strings.Contains(origin, "*") {
+				errs = append(errs, fmt.Sprintf("CORS_ALLOWED_ORIGINS cannot contain wildcards in production (got %q)", origin))
+			} else if !strings.HasPrefix(origin, "https://") {
+				errs = append(errs, fmt.Sprintf("CORS_ALLOWED_ORIGINS must use https:// in production (got %q)", origin))
+			}
+		}
+	}
 	if len(errs) > 0 {
-		return errors.New("invalid configuration: " + strings.Join(errs, "; "))
+		return errors.New("invalid configuration: " + strings.Join(errs, ", "))
 	}
 	return nil
 }
 
-// ValidateWorker checks that required fields for the background worker are present and valid.
-func (c Config) ValidateWorker() error {
-	var errs []string
-	if c.DatabaseURL == "" {
-		errs = append(errs, "DATABASE_URL is required")
+// ParseProxyPrefix parses either a CIDR prefix (10.0.0.0/8) or a single IP (127.0.0.1).
+func ParseProxyPrefix(raw string) (netip.Prefix, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.Contains(trimmed, "/") {
+		return netip.ParsePrefix(trimmed)
 	}
-	if c.WorkerConcurrency <= 0 {
-		errs = append(errs, "WORKER_CONCURRENCY must be at least 1")
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return netip.Prefix{}, err
 	}
-	if c.WorkerPollInterval <= 0 {
-		errs = append(errs, "WORKER_POLL_INTERVAL must be positive")
-	}
-	if len(errs) > 0 {
-		return errors.New("invalid worker configuration: " + strings.Join(errs, "; "))
-	}
-	return nil
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
 // HTTPAddr returns the listen address for the HTTP server.
@@ -146,40 +247,40 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func envBool(key string, fallback bool) bool {
+func parseEnvBool(key string, fallback bool) (bool, error) {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return fallback
+		return false, fmt.Errorf("%s must be a boolean (got %q)", key, v)
 	}
-	return b
+	return b, nil
 }
 
-func envInt(key string, fallback int) int {
+func parseEnvInt(key string, fallback int) (int, error) {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("%s must be an integer (got %q)", key, v)
 	}
-	return n
+	return n, nil
 }
 
-func envDuration(key string, fallback time.Duration) time.Duration {
+func parseEnvDuration(key string, fallback time.Duration) (time.Duration, error) {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("%s must be a valid duration (got %q)", key, v)
 	}
-	return d
+	return d, nil
 }
 
 func splitCSV(raw string) []string {

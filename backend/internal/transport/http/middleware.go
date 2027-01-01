@@ -6,18 +6,21 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hgq287/hg-unified/backend/internal/config"
 	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
 	"github.com/hgq287/hg-unified/backend/internal/platform/cache"
 	"github.com/hgq287/hg-unified/backend/internal/platform/reqmeta"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
+	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
@@ -40,7 +43,7 @@ func RequestIDFromContext(ctx context.Context) string {
 	return reqmeta.RequestID(ctx)
 }
 
-// UserIDFromContext returns the authenticated user ID stored by requireAuth.
+// UserIDFromContext returns the authenticated user ID stored by requireAuth or optionalAuth.
 func UserIDFromContext(ctx context.Context) string {
 	if v, ok := ctx.Value(ctxKeyUserID).(string); ok {
 		return v
@@ -48,7 +51,7 @@ func UserIDFromContext(ctx context.Context) string {
 	return ""
 }
 
-// UserRoleFromContext returns the authenticated user's role stored by requireAuth.
+// UserRoleFromContext returns the authenticated user's role stored by requireAuth or optionalAuth.
 func UserRoleFromContext(ctx context.Context) string {
 	if v, ok := ctx.Value(ctxKeyUserRole).(string); ok && v != "" {
 		return v
@@ -56,20 +59,45 @@ func UserRoleFromContext(ctx context.Context) string {
 	return domain.RoleMember
 }
 
-func requestIDMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimSpace(r.Header.Get("X-Request-Id"))
-		if id == "" {
-			id = uuid.NewString()
+func parseTrustedProxies(entries []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(entries))
+	for _, entry := range entries {
+		if p, err := config.ParseProxyPrefix(entry); err == nil {
+			out = append(out, p)
 		}
-		w.Header().Set("X-Request-Id", id)
-		ctx := context.WithValue(r.Context(), ctxKeyRequestID, id)
-		ctx = reqmeta.WithMetadata(ctx, reqmeta.Metadata{
-			RequestID: id,
-			IPAddress: clientIP(r),
+	}
+	return out
+}
+
+func isTrustedIP(addr netip.Addr, trusted []netip.Prefix) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func requestIDMiddleware(trusted []netip.Prefix) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimSpace(r.Header.Get("X-Request-Id"))
+			if id == "" {
+				id = uuid.NewString()
+			}
+			w.Header().Set("X-Request-Id", id)
+			ctx := context.WithValue(r.Context(), ctxKeyRequestID, id)
+			ctx = reqmeta.WithMetadata(ctx, reqmeta.Metadata{
+				RequestID: id,
+				IPAddress: clientIP(r, trusted),
+			})
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+	}
 }
 
 func tracingMiddleware(next http.Handler) http.Handler {
@@ -200,7 +228,7 @@ func recoverMiddleware(log *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-func rateLimitMiddleware(limitPerMinute int, store cache.Store) func(http.Handler) http.Handler {
+func rateLimitMiddleware(limitPerMinute int, store cache.Store, trusted []netip.Prefix) func(http.Handler) http.Handler {
 	if limitPerMinute <= 0 {
 		return func(next http.Handler) http.Handler { return next }
 	}
@@ -210,10 +238,10 @@ func rateLimitMiddleware(limitPerMinute int, store cache.Store) func(http.Handle
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := clientIP(r)
+			ip := clientIP(r, trusted)
 			allowed, remaining, retryAfter, err := store.AllowRateLimit(r.Context(), "rl:ip:"+ip, limitPerMinute, time.Minute)
 			if err != nil {
-				// Fail open on cache/Redis errors so a cache outage does not block API traffic.
+				// Fail open on cache or Redis errors so a cache outage does not block API traffic.
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -239,15 +267,45 @@ func rateLimitMiddleware(limitPerMinute int, store cache.Store) func(http.Handle
 	}
 }
 
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+// clientIP returns the caller's IP address.
+// Forwarded headers (X-Forwarded-For and X-Real-IP) are trusted only when the direct peer IP is in trusted.
+func clientIP(r *http.Request, trusted []netip.Prefix) string {
+	remote := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remote); err == nil && host != "" {
+		remote = host
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+	remoteAddr, err := netip.ParseAddr(remote)
+	if err != nil || len(trusted) == 0 || !isTrustedIP(remoteAddr, trusted) {
+		return remote
 	}
-	return r.RemoteAddr
+
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		// Walk from right to left so a client cannot spoof the leftmost entry.
+		for i := len(parts) - 1; i >= 0; i-- {
+			candidate := strings.TrimSpace(parts[i])
+			addr, parseErr := netip.ParseAddr(candidate)
+			if parseErr != nil {
+				continue
+			}
+			if !isTrustedIP(addr, trusted) {
+				return addr.Unmap().String()
+			}
+		}
+		if first := strings.TrimSpace(parts[0]); first != "" {
+			if addr, parseErr := netip.ParseAddr(first); parseErr == nil {
+				return addr.Unmap().String()
+			}
+		}
+	}
+
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if addr, parseErr := netip.ParseAddr(xri); parseErr == nil {
+			return addr.Unmap().String()
+		}
+	}
+
+	return remoteAddr.Unmap().String()
 }
 
 func requireAuth(jwt *security.JWTManager, next http.HandlerFunc) http.HandlerFunc {
@@ -269,10 +327,40 @@ func requireAuth(jwt *security.JWTManager, next http.HandlerFunc) http.HandlerFu
 	}
 }
 
-// RequireRole wraps a handler so only callers whose JWT role matches one of roles can access it.
-func RequireRole(next http.HandlerFunc, roles ...string) http.HandlerFunc {
+// optionalAuth attaches user claims when a valid Bearer token is present, and continues anonymously otherwise.
+func optionalAuth(jwt *security.JWTManager, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		if strings.HasPrefix(authHeader, "Bearer ") {
+			rawToken := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+			if claims, err := jwt.VerifyAccessToken(rawToken); err == nil {
+				ctx := context.WithValue(r.Context(), ctxKeyUserID, claims.Subject)
+				ctx = context.WithValue(ctx, ctxKeyUserRole, claims.Role)
+				r = r.WithContext(ctx)
+			}
+		}
+		next(w, r)
+	}
+}
+
+// RequireRole checks the caller's live role in the database when userSvc is provided so role removal takes effect immediately.
+func RequireRole(userSvc *useruc.Service, next http.HandlerFunc, roles ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		role := UserRoleFromContext(r.Context())
+		if userSvc != nil {
+			userID := UserIDFromContext(r.Context())
+			u, err := userSvc.GetProfile(r.Context(), userID)
+			if err != nil {
+				if appErr, ok := apperr.As(err); ok && appErr.Kind == apperr.KindNotFound {
+					writeError(w, r, apperr.Unauthorized("Account not found."))
+					return
+				}
+				writeError(w, r, err)
+				return
+			}
+			role = u.Role
+			r = r.WithContext(context.WithValue(r.Context(), ctxKeyUserRole, role))
+		}
 		if !slices.Contains(roles, role) {
 			writeError(w, r, apperr.Forbidden("You do not have permission to access this resource."))
 			return
@@ -297,7 +385,6 @@ func mockControlMiddleware(next http.Handler) http.Handler {
 				}
 			}
 		}
-
 		if rawStatus := strings.TrimSpace(r.Header.Get("X-Mock-Status")); rawStatus != "" {
 			if code, err := strconv.Atoi(rawStatus); err == nil && code >= 400 && code <= 599 {
 				writeJSON(w, code, errorEnvelope{

@@ -355,3 +355,135 @@ func TestDocsEndpointEnabledAndDisabled(t *testing.T) {
 		t.Fatalf("GET /openapi.yaml disabled expected 404, got %d", rec.Code)
 	}
 }
+
+func TestDraftPrivacyHTTP(t *testing.T) {
+	router := newTestRouter(t, false, 1000)
+	draftID := "aaaa3333-3333-4333-8333-333333333333"
+
+	// Anonymous cannot list drafts or get a draft by ID.
+	listAnon := doJSON(t, router, http.MethodGet, "/v1/posts?published=false", nil, nil)
+	if listAnon.Code != http.StatusOK {
+		t.Fatalf("GET /v1/posts?published=false expected 200, got %d", listAnon.Code)
+	}
+	var listResp struct {
+		Data []domain.Post `json:"data"`
+	}
+	if err := json.Unmarshal(listAnon.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listResp.Data) != 0 {
+		t.Fatalf("expected 0 drafts for anonymous list, got %d", len(listResp.Data))
+	}
+	if rec := doJSON(t, router, http.MethodGet, "/v1/posts/"+draftID, nil, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("anonymous GET draft expected 404, got %d", rec.Code)
+	}
+	if rec := doJSON(t, router, http.MethodGet, "/v1/posts/mine", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous GET /v1/posts/mine expected 401, got %d", rec.Code)
+	}
+
+	// Author can read their own draft via /v1/posts/mine and /v1/posts/{id}.
+	demoToken, _ := signInHelper(t, router, memory.DemoUserEmail, memory.DemoUserPassword)
+	demoHeader := map[string]string{"Authorization": "Bearer " + demoToken}
+	mineRec := doJSON(t, router, http.MethodGet, "/v1/posts/mine?published=false", nil, demoHeader)
+	if mineRec.Code != http.StatusOK {
+		t.Fatalf("author GET /v1/posts/mine expected 200, got %d: %s", mineRec.Code, mineRec.Body.String())
+	}
+	if err := json.Unmarshal(mineRec.Body.Bytes(), &listResp); err != nil || len(listResp.Data) != 1 || listResp.Data[0].ID != draftID {
+		t.Fatalf("expected author's draft in /v1/posts/mine, got %+v err=%v", listResp.Data, err)
+	}
+	if rec := doJSON(t, router, http.MethodGet, "/v1/posts/"+draftID, nil, demoHeader); rec.Code != http.StatusOK {
+		t.Fatalf("author GET draft by ID expected 200, got %d", rec.Code)
+	}
+
+	// Another member cannot read DemoUser's draft.
+	alexToken, _ := signInHelper(t, router, memory.SecondUserEmail, memory.SecondUserPass)
+	alexHeader := map[string]string{"Authorization": "Bearer " + alexToken}
+	if rec := doJSON(t, router, http.MethodGet, "/v1/posts/"+draftID, nil, alexHeader); rec.Code != http.StatusNotFound {
+		t.Fatalf("other member GET draft expected 404, got %d", rec.Code)
+	}
+
+	// Admin can read any draft.
+	adminToken, _ := signInHelper(t, router, memory.AdminUserEmail, memory.AdminUserPassword)
+	adminHeader := map[string]string{"Authorization": "Bearer " + adminToken}
+	if rec := doJSON(t, router, http.MethodGet, "/v1/posts/"+draftID, nil, adminHeader); rec.Code != http.StatusOK {
+		t.Fatalf("admin GET draft expected 200, got %d", rec.Code)
+	}
+}
+
+func TestLiveAdminRoleRevocation(t *testing.T) {
+	router := newTestRouter(t, false, 1000)
+
+	adminToken, _ := signInHelper(t, router, memory.AdminUserEmail, memory.AdminUserPassword)
+	adminHeader := map[string]string{"Authorization": "Bearer " + adminToken}
+
+	// Promote SecondUser to admin, then sign them in so their JWT has role=admin.
+	if rec := doJSON(t, router, http.MethodPatch, "/v1/admin/users/"+memory.SecondUserID+"/role", map[string]string{"role": domain.RoleAdmin}, adminHeader); rec.Code != http.StatusOK {
+		t.Fatalf("promote expected 200, got %d", rec.Code)
+	}
+	secondAdminToken, _ := signInHelper(t, router, memory.SecondUserEmail, memory.SecondUserPass)
+	secondHeader := map[string]string{"Authorization": "Bearer " + secondAdminToken}
+
+	if rec := doJSON(t, router, http.MethodGet, "/v1/admin/users", nil, secondHeader); rec.Code != http.StatusOK {
+		t.Fatalf("promoted admin expected 200, got %d", rec.Code)
+	}
+
+	// Demote SecondUser back to member. Their existing access token must immediately fail with 403.
+	if rec := doJSON(t, router, http.MethodPatch, "/v1/admin/users/"+memory.SecondUserID+"/role", map[string]string{"role": domain.RoleMember}, adminHeader); rec.Code != http.StatusOK {
+		t.Fatalf("demote expected 200, got %d", rec.Code)
+	}
+	if rec := doJSON(t, router, http.MethodGet, "/v1/admin/users", nil, secondHeader); rec.Code != http.StatusForbidden {
+		t.Fatalf("demoted admin token expected immediate 403, got %d", rec.Code)
+	}
+}
+
+func TestTrustedProxiesRateLimit(t *testing.T) {
+	// With no TRUSTED_PROXIES, spoofing X-Forwarded-For must NOT bypass rate limiting.
+	noProxyRouter := newTestRouter(t, false, 1)
+	req1 := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req1.RemoteAddr = "198.51.100.10:1234"
+	req1.Header.Set("X-Forwarded-For", "203.0.113.1")
+	rec1 := httptest.NewRecorder()
+	noProxyRouter.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first request expected 200, got %d", rec1.Code)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req2.RemoteAddr = "198.51.100.10:5678"
+	req2.Header.Set("X-Forwarded-For", "203.0.113.2")
+	rec2 := httptest.NewRecorder()
+	noProxyRouter.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed X-Forwarded-For should still hit 429, got %d", rec2.Code)
+	}
+
+	// With TRUSTED_PROXIES=10.0.0.0/8, X-Forwarded-For from 10.0.0.5 is respected.
+	store, _ := memory.NewSeededStore()
+	jwt, _ := security.NewEphemeralJWTManager("test-proxy", 15*time.Minute)
+	trustedRouter := httptransport.NewRouter(httptransport.RouterOptions{
+		JWT:                jwt,
+		AuthService:        authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwt, time.Hour),
+		UserService:        useruc.NewService(store),
+		PostService:        postuc.NewService(store.PostRepo()),
+		CacheStore:         cache.NewMemoryStore(),
+		RateLimitPerMinute: 1,
+		TrustedProxies:     []string{"10.0.0.0/8"},
+	})
+	p1 := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	p1.RemoteAddr = "10.0.0.5:4321"
+	p1.Header.Set("X-Forwarded-For", "203.0.113.10")
+	pr1 := httptest.NewRecorder()
+	trustedRouter.ServeHTTP(pr1, p1)
+	if pr1.Code != http.StatusOK {
+		t.Fatalf("trusted proxy client 1 expected 200, got %d", pr1.Code)
+	}
+
+	p2 := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	p2.RemoteAddr = "10.0.0.5:4322"
+	p2.Header.Set("X-Forwarded-For", "203.0.113.11")
+	pr2 := httptest.NewRecorder()
+	trustedRouter.ServeHTTP(pr2, p2)
+	if pr2.Code != http.StatusOK {
+		t.Fatalf("trusted proxy different client expected 200, got %d", pr2.Code)
+	}
+}

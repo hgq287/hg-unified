@@ -24,6 +24,7 @@ const total = ref(0);
 const limit = 10;
 const offset = ref(0);
 const search = ref("");
+const scopeFilter = ref<"mine" | "public">("mine");
 const publishedFilter = ref<"all" | "true" | "false">("all");
 const loading = ref(false);
 const errorMsg = ref("");
@@ -41,12 +42,16 @@ async function loadPosts() {
   try {
     const published =
       publishedFilter.value === "all" ? undefined : publishedFilter.value === "true";
-    const res = await postsApi.list({
+    const query = {
       limit,
       offset: offset.value,
       published,
       search: search.value,
-    });
+    };
+    const res =
+      scopeFilter.value === "mine" || publishedFilter.value === "false"
+        ? await postsApi.listMine(query)
+        : await postsApi.list(query);
     posts.value = res.data;
     total.value = res.pagination.total;
   } catch (err) {
@@ -206,6 +211,16 @@ onMounted(loadPosts);
         <UiInput v-model="search" label="Search" placeholder="Search title or content..." />
       </div>
       <label class="block space-y-1.5">
+        <span class="block text-sm font-medium text-slate-700 dark:text-slate-200">Scope</span>
+        <select
+          v-model="scopeFilter"
+          class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-slate-300"
+        >
+          <option value="mine">My posts &amp; drafts</option>
+          <option value="public">Public feed</option>
+        </select>
+      </label>
+      <label class="block space-y-1.5">
         <span class="block text-sm font-medium text-slate-700 dark:text-slate-200">Status</span>
         <select
           v-model="publishedFilter"
@@ -251,7 +266,9 @@ onMounted(loadPosts);
       <div
         class="flex items-center justify-between pt-2 text-sm text-slate-600 dark:text-slate-400"
       >
-        <span>Showing {{ offset + 1 }}–{{ Math.min(offset + limit, total) }} of {{ total }}</span>
+        <span
+          >Showing {{ offset + 1 }} to {{ Math.min(offset + limit, total) }} of {{ total }}</span
+        >
         <div class="flex gap-2">
           <UiButton variant="secondary" :disabled="offset === 0" @click="prevPage">
             Previous

@@ -20,15 +20,24 @@ export interface UpdatePostInput {
   published?: boolean;
 }
 
+function buildQuery(params: PostListParams = {}): string {
+  const qs = new URLSearchParams();
+  if (params.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params.offset !== undefined) qs.set("offset", String(params.offset));
+  if (params.published !== undefined) qs.set("published", String(params.published));
+  if (params.search?.trim()) qs.set("search", params.search.trim());
+  return qs.toString() ? `?${qs.toString()}` : "";
+}
+
 export const postsApi = {
   async list(params: PostListParams = {}): Promise<PaginatedResponse<Post>> {
-    const qs = new URLSearchParams();
-    if (params.limit !== undefined) qs.set("limit", String(params.limit));
-    if (params.offset !== undefined) qs.set("offset", String(params.offset));
-    if (params.published !== undefined) qs.set("published", String(params.published));
-    if (params.search?.trim()) qs.set("search", params.search.trim());
-    const query = qs.toString() ? `?${qs.toString()}` : "";
-    return apiClient.request<PaginatedResponse<Post>>(`/v1/posts${query}`);
+    return apiClient.request<PaginatedResponse<Post>>(`/v1/posts${buildQuery(params)}`);
+  },
+
+  async listMine(params: PostListParams = {}): Promise<PaginatedResponse<Post>> {
+    return apiClient.request<PaginatedResponse<Post>>(`/v1/posts/mine${buildQuery(params)}`, {
+      auth: true,
+    });
   },
 
   async create(input: CreatePostInput): Promise<Post> {

@@ -12,6 +12,7 @@ backend/keys/
 node_modules/
 dist/
 bin/
+backend/tmp/
 coverage/
 .yarn/
 

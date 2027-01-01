@@ -46,6 +46,9 @@ func NewJWTManagerFromPEM(issuer, privPEM, privFile, pubPEM, pubFile string, acc
 	if err != nil {
 		return nil, fmt.Errorf("parse rsa public key: %w", err)
 	}
+	if !privKey.PublicKey.Equal(pubKey) {
+		return nil, errors.New("rsa private and public keys do not match")
+	}
 
 	return &JWTManager{
 		issuer:     issuer,
@@ -94,14 +97,21 @@ func (m *JWTManager) SignAccessToken(userID, email, role string) (string, int, e
 	return signed, int(m.accessTTL.Seconds()), nil
 }
 
-// VerifyAccessToken checks the RS256 signature and expiration and returns the claims.
+// VerifyAccessToken checks the RS256 signature, issuer, and required expiration, then returns the claims.
 func (m *JWTManager) VerifyAccessToken(raw string) (*AccessClaims, error) {
+	opts := []jwt.ParserOption{
+		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	}
+	if strings.TrimSpace(m.issuer) != "" {
+		opts = append(opts, jwt.WithIssuer(m.issuer))
+	}
 	parsed, err := jwt.ParseWithClaims(raw, &AccessClaims{}, func(token *jwt.Token) (any, error) {
 		if token.Method.Alg() != jwt.SigningMethodRS256.Alg() {
 			return nil, fmt.Errorf("unexpected signing method: %s", token.Method.Alg())
 		}
 		return m.publicKey, nil
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}

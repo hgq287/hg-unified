@@ -1,0 +1,11 @@
+---
+description: Vue 3 and TypeScript web app conventions
+globs: hgunified-web/**/*
+alwaysApply: false
+---
+
+- Use strict TypeScript and avoid `any`.
+- Derive API types from `src/shared/api/generated.ts` via `src/shared/types/api.ts`. Never hand-edit `generated.ts`.
+- Place feature code in `src/features/<feature>/` and reuse shared UI primitives from `src/shared/ui/`.
+- Route all HTTP calls through `apiClient` in `src/shared/api/client.ts`.
+- Run `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run test`, and `npm run build` after changes.

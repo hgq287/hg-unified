@@ -21,6 +21,7 @@ const links = computed(() => [
   { to: "/", label: t("nav.dashboard") },
   { to: "/posts", label: t("nav.posts") },
   { to: "/profile", label: t("nav.profile") },
+  // +gen:feature-nav
 ]);
 
 function switchLocale(next: SupportedLocale) {

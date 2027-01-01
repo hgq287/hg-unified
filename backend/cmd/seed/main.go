@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hgq287/hg-unified/backend/internal/config"
 	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
 	"github.com/hgq287/hg-unified/backend/internal/platform/postgres"
@@ -16,6 +17,14 @@ import (
 )
 
 func main() {
+	if err := config.LoadDotEnv(".env", "backend/.env"); err != nil {
+		fmt.Fprintf(os.Stderr, "load .env: %v\n", err)
+		os.Exit(1)
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production") {
+		fmt.Fprintln(os.Stderr, "Refusing to seed demo accounts when APP_ENV=production. Use cmd/createadmin instead.")
+		os.Exit(1)
+	}
 	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dbURL == "" {
 		fmt.Fprintln(os.Stderr, "DATABASE_URL is required")

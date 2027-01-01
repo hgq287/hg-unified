@@ -1,0 +1,12 @@
+---
+description: Go backend clean architecture and security rules
+globs: backend/**/*.go
+alwaysApply: false
+---
+
+- Keep `internal/domain` free of HTTP, gRPC, SQL, and third-party framework imports.
+- Put validation, ownership checks, and audit logging in `internal/usecase`.
+- Keep `internal/repository/postgres` and `internal/repository/memory` behavior aligned so `cmd/mock` matches `cmd/api`.
+- Use parameterized SQL queries and return structured `apperr` errors instead of raw database errors.
+- Protect admin routes with `RequireRole(opts.UserService, handler, domain.RoleAdmin)` so live database roles are checked.
+- Keep `backend/.env` loading local-only (skipped when `APP_ENV=production`).

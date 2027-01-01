@@ -98,36 +98,74 @@ func (s *Service) Create(ctx context.Context, authorID string, in CreateInput) (
 	return created, nil
 }
 
-// GetByID fetches one post by its ID, using the optional cache when available.
+// GetByID fetches one published post by its ID. Drafts are hidden from anonymous callers.
 func (s *Service) GetByID(ctx context.Context, id string) (domain.Post, error) {
+	return s.GetByIDForActor(ctx, id, "", "")
+}
+
+// GetByIDForActor fetches one post by ID. Drafts are returned only to their author or an admin.
+func (s *Service) GetByIDForActor(ctx context.Context, id, actorID, actorRole string) (domain.Post, error) {
 	if strings.TrimSpace(id) == "" {
 		return domain.Post{}, apperr.BadRequest("Post ID is required.")
 	}
 
+	var found domain.Post
+	fromCache := false
 	if s.cache != nil {
 		if raw, err := s.cache.Get(ctx, postCacheKey(id)); err == nil {
-			var cached domain.Post
-			if json.Unmarshal(raw, &cached) == nil {
-				return cached, nil
+			if json.Unmarshal(raw, &found) == nil {
+				fromCache = true
 			}
 		}
 	}
 
-	found, err := s.posts.FindByID(ctx, id)
-	if err != nil {
-		return domain.Post{}, err
+	if !fromCache {
+		var err error
+		found, err = s.posts.FindByID(ctx, id)
+		if err != nil {
+			return domain.Post{}, err
+		}
+		if s.cache != nil && found.Published {
+			if raw, err := json.Marshal(found); err == nil {
+				_ = s.cache.Set(ctx, postCacheKey(id), raw, postCacheTTL)
+			}
+		}
 	}
 
-	if s.cache != nil {
-		if raw, err := json.Marshal(found); err == nil {
-			_ = s.cache.Set(ctx, postCacheKey(id), raw, postCacheTTL)
+	if !found.Published {
+		if strings.TrimSpace(actorID) == "" || (found.AuthorID != actorID && actorRole != domain.RoleAdmin) {
+			return domain.Post{}, apperr.NotFound("Post not found.")
 		}
 	}
 	return found, nil
 }
 
-// List returns a paginated slice of posts and the total matching count.
+// List returns a paginated slice of published posts only for public REST and gRPC reads.
 func (s *Service) List(ctx context.Context, filter domain.PostFilter) ([]domain.Post, int, error) {
+	filter = normalizePostFilter(filter)
+	if filter.Published != nil && !*filter.Published {
+		return []domain.Post{}, 0, nil
+	}
+	published := true
+	filter.Published = &published
+	filter.AuthorID = ""
+	return s.posts.List(ctx, filter)
+}
+
+// ListMine returns posts (including drafts) visible to the signed-in user.
+// Members see only their own posts, while admins can view posts from all authors.
+func (s *Service) ListMine(ctx context.Context, actorID, actorRole string, filter domain.PostFilter) ([]domain.Post, int, error) {
+	if strings.TrimSpace(actorID) == "" {
+		return nil, 0, apperr.Unauthorized("You must be signed in to view your posts and drafts.")
+	}
+	filter = normalizePostFilter(filter)
+	if actorRole != domain.RoleAdmin {
+		filter.AuthorID = actorID
+	}
+	return s.posts.List(ctx, filter)
+}
+
+func normalizePostFilter(filter domain.PostFilter) domain.PostFilter {
 	if filter.Limit <= 0 {
 		filter.Limit = 20
 	}
@@ -138,7 +176,7 @@ func (s *Service) List(ctx context.Context, filter domain.PostFilter) ([]domain.
 		filter.Offset = 0
 	}
 	filter.Search = strings.TrimSpace(filter.Search)
-	return s.posts.List(ctx, filter)
+	return filter
 }
 
 // Update changes a post if the caller owns it or has the admin role.

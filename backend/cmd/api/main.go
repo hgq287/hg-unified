@@ -23,6 +23,7 @@ import (
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
+	// +gen:feature-imports
 )
 
 func main() {
@@ -100,6 +101,7 @@ func main() {
 		WithJobs(jobRepo)
 	userSvc := useruc.NewService(userRepo).WithAudit(auditSvc)
 	postSvc := postuc.NewService(postRepo).WithAudit(auditSvc).WithCache(cacheStore)
+	// +gen:feature-api-wiring
 
 	router := httptransport.NewRouter(httptransport.RouterOptions{
 		Logger:             log,
@@ -108,10 +110,12 @@ func main() {
 		UserService:        userSvc,
 		PostService:        postSvc,
 		AuditService:       auditSvc,
+		// +gen:feature-router-wire
 		CacheStore:         cacheStore,
 		Metrics:            metrics,
 		ReadyCheck:         func(c context.Context) error { return pool.Ping(c) },
 		AllowedOrigins:     cfg.CORSAllowedOrigins,
+		TrustedProxies:     cfg.TrustedProxies,
 		RateLimitPerMinute: cfg.RateLimitPerMinute,
 		MockMode:           false,
 		OpenAPIPath:        cfg.OpenAPIPath,
