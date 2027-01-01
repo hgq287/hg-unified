@@ -15,15 +15,27 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: api
           image: hg-unified-api:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
               containerPort: 8080
             - name: grpc
               containerPort: 50051
+          env:
+            - name: APP_ENV
+              value: "production"
+            - name: AUTO_MIGRATE
+              value: "false"
           envFrom:
             - configMapRef:
                 name: hg-unified-api-config

@@ -1,34 +1,34 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, createApiClient, type TokenStorage } from "./client";
-import type { TokenPair } from "@/shared/types/api";
 
-function makeMemoryStorage(initial?: Partial<TokenPair>): TokenStorage {
-  let access = initial?.access_token ?? null;
-  let refresh = initial?.refresh_token ?? null;
+function makeMemoryStorage(initialAccess: string | null = null): TokenStorage {
+  let access = initialAccess;
   return {
     getAccessToken: () => access,
-    getRefreshToken: () => refresh,
+    setAccessToken: (token) => {
+      access = token;
+    },
     setTokens: (t) => {
       access = t.access_token;
-      refresh = t.refresh_token;
     },
     clear: () => {
       access = null;
-      refresh = null;
     },
   };
 }
 
 describe("createApiClient", () => {
-  it("attaches Bearer token and retries once after a single-flight refresh on 401", async () => {
-    const storage = makeMemoryStorage({
-      access_token: "expired-access",
-      refresh_token: "valid-refresh",
-    });
+  it("attaches Bearer token and retries once after a single-flight cookie refresh with CSRF on 401", async () => {
+    const storage = makeMemoryStorage("expired-access");
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      expect(init?.credentials).toBe("include");
+
       if (url.endsWith("/v1/auth/refresh")) {
+        const headers = init?.headers as Record<string, string>;
+        expect(headers["X-CSRF-Token"]).toBe("csrf-abc");
+        expect(init?.body).toBeUndefined();
         return new Response(
           JSON.stringify({
             data: {
@@ -63,13 +63,21 @@ describe("createApiClient", () => {
       baseUrl: "http://localhost:8081",
       fetchImpl: fetchMock as unknown as typeof fetch,
       storage,
+      getCsrfToken: () => "csrf-abc",
     });
 
-    const result = await client.request<{ data: { id: string } }>("/v1/users/me", { auth: true });
-    expect(result.data.id).toBe("u1");
+    const [r1, r2] = await Promise.all([
+      client.request<{ data: { id: string } }>("/v1/users/me", { auth: true }),
+      client.request<{ data: { id: string } }>("/v1/users/me", { auth: true }),
+    ]);
+
+    expect(r1.data.id).toBe("u1");
+    expect(r2.data.id).toBe("u1");
     expect(storage.getAccessToken()).toBe("fresh-access");
-    expect(storage.getRefreshToken()).toBe("fresh-refresh");
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const refreshCalls = fetchMock.mock.calls.filter(([u]) =>
+      String(u).endsWith("/v1/auth/refresh")
+    );
+    expect(refreshCalls).toHaveLength(1);
   });
 
   it("normalizes backend error responses into ApiError", async () => {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -321,13 +322,13 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 		t.Fatalf("CountPending expected 1, got %d (err=%v)", pending, err)
 	}
 
-	claimed, ok, err := jobRepo.ClaimNext(ctx, now)
+	claimed, ok, err := jobRepo.ClaimNext(ctx, now, now.Add(30*time.Second), "worker-1")
 	if err != nil || !ok || claimed.ID != jobID || claimed.Attempts != 1 {
 		t.Fatalf("ClaimNext failed: ok=%v job=%+v err=%v", ok, claimed, err)
 	}
 
 	// No other job should be claimable while this one is processing.
-	if _, ok2, err := jobRepo.ClaimNext(ctx, now); err != nil || ok2 {
+	if _, ok2, err := jobRepo.ClaimNext(ctx, now, now.Add(30*time.Second), "worker-2"); err != nil || ok2 {
 		t.Fatalf("expected no second job to be claimed, ok=%v err=%v", ok2, err)
 	}
 
@@ -336,7 +337,7 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	if err := jobRepo.MarkFailed(ctx, jobID, "temporary SMTP error", &retryAt, now); err != nil {
 		t.Fatalf("MarkFailed: %v", err)
 	}
-	retried, ok, err := jobRepo.ClaimNext(ctx, now.Add(2*time.Second))
+	retried, ok, err := jobRepo.ClaimNext(ctx, now.Add(2*time.Second), now.Add(32*time.Second), "worker-1")
 	if err != nil || !ok || retried.ID != jobID || retried.Attempts != 2 {
 		t.Fatalf("ClaimNext after retry failed: ok=%v job=%+v err=%v", ok, retried, err)
 	}
@@ -348,5 +349,232 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	pendingAfter, err := jobRepo.CountPending(ctx)
 	if err != nil || pendingAfter != 0 {
 		t.Fatalf("CountPending after completion expected 0, got %d (err=%v)", pendingAfter, err)
+	}
+}
+
+func TestPostgresJobLeaseReapReleaseAndDead(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set, skipping Postgres integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := postgres.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	if err := postgres.MigrateUp(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	_, _ = pool.Exec(ctx, "TRUNCATE TABLE background_jobs")
+	jobRepo := pgrepo.NewJobRepository(pool)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	jobID := uuid.NewString()
+	_, err = jobRepo.Enqueue(ctx, domain.Job{
+		ID:          jobID,
+		Kind:        "email.welcome",
+		Payload:     []byte("{}"),
+		Status:      domain.JobStatusPending,
+		MaxAttempts: 2,
+		RunAt:       now.Add(-time.Second),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	claimed, ok, err := jobRepo.ClaimNext(ctx, now, now.Add(-time.Millisecond), "crashed-worker")
+	if err != nil || !ok || claimed.ID != jobID {
+		t.Fatalf("ClaimNext expired: ok=%v err=%v", ok, err)
+	}
+
+	reaped, err := jobRepo.RequeueExpiredLeases(ctx, now)
+	if err != nil || reaped != 1 {
+		t.Fatalf("RequeueExpiredLeases expected 1, got %d (err=%v)", reaped, err)
+	}
+
+	reclaimed, ok, err := jobRepo.ClaimNext(ctx, now.Add(time.Second), now.Add(30*time.Second), "healthy-worker")
+	if err != nil || !ok || reclaimed.ID != jobID {
+		t.Fatalf("ClaimNext after reap: ok=%v err=%v", ok, err)
+	}
+
+	if err := jobRepo.RenewLease(ctx, jobID, "healthy-worker", now.Add(time.Minute), now.Add(2*time.Second)); err != nil {
+		t.Fatalf("RenewLease: %v", err)
+	}
+
+	if err := jobRepo.ReleaseJob(ctx, jobID, "healthy-worker", now.Add(3*time.Second)); err != nil {
+		t.Fatalf("ReleaseJob: %v", err)
+	}
+
+	afterRelease, ok, err := jobRepo.ClaimNext(ctx, now.Add(4*time.Second), now.Add(30*time.Second), "healthy-worker-2")
+	if err != nil || !ok || afterRelease.ID != jobID {
+		t.Fatalf("ClaimNext after release: ok=%v err=%v", ok, err)
+	}
+
+	if err := jobRepo.MarkFailed(ctx, jobID, "fatal", nil, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("MarkFailed dead: %v", err)
+	}
+
+	var status string
+	if err := pool.QueryRow(ctx, "SELECT status FROM background_jobs WHERE id = $1", jobID).Scan(&status); err != nil {
+		t.Fatalf("query status: %v", err)
+	}
+	if status != string(domain.JobStatusDead) {
+		t.Fatalf("expected dead status, got %q", status)
+	}
+}
+
+func TestPostgresConcurrentMigrateUp(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set, skipping Postgres integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := postgres.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- postgres.MigrateUp(ctx, pool)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent MigrateUp failed: %v", err)
+		}
+	}
+}
+
+func TestPostgresAuthTokensIdentitiesAndSessions(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set, skipping Postgres integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := postgres.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	if err := postgres.MigrateUp(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	_, _ = pool.Exec(ctx, "TRUNCATE TABLE user_identities, auth_tokens, refresh_tokens, users RESTART IDENTITY CASCADE")
+	userRepo := pgrepo.NewUserRepository(pool)
+	tokenRepo := pgrepo.NewRefreshTokenRepository(pool)
+	authTokenRepo := pgrepo.NewAuthTokenRepository(pool)
+	identityRepo := pgrepo.NewUserIdentityRepository(pool)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	u, err := userRepo.Create(ctx, domain.User{
+		ID:           uuid.NewString(),
+		Email:        "fullauth@example.com",
+		Name:         "Full Auth",
+		Role:         domain.RoleMember,
+		PasswordHash: "hash-1",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// Single-use auth token
+	tokHash := "sha256-test-token"
+	if err := authTokenRepo.Save(ctx, domain.AuthToken{
+		ID:        uuid.NewString(),
+		TokenHash: tokHash,
+		UserID:    u.ID,
+		Purpose:   domain.AuthTokenPurposeEmailVerify,
+		ExpiresAt: now.Add(time.Hour),
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("save auth token: %v", err)
+	}
+	if _, err := authTokenRepo.ConsumeByHash(ctx, tokHash, domain.AuthTokenPurposeEmailVerify, now); err != nil {
+		t.Fatalf("consume auth token: %v", err)
+	}
+	if _, err := authTokenRepo.ConsumeByHash(ctx, tokHash, domain.AuthTokenPurposeEmailVerify, now); err == nil {
+		t.Fatalf("expected second consume of single-use auth token to fail")
+	}
+
+	// Mark verified & update password
+	verified, err := userRepo.MarkEmailVerified(ctx, u.ID, now)
+	if err != nil || verified.EmailVerifiedAt == nil {
+		t.Fatalf("MarkEmailVerified: %v", err)
+	}
+	if err := userRepo.UpdatePassword(ctx, u.ID, "hash-2", now); err != nil {
+		t.Fatalf("UpdatePassword: %v", err)
+	}
+
+	// Social identity
+	if err := identityRepo.Save(ctx, domain.UserIdentity{
+		ID:             uuid.NewString(),
+		UserID:         u.ID,
+		Provider:       "google",
+		ProviderUserID: "g-123",
+		Email:          u.Email,
+		CreatedAt:      now,
+	}); err != nil {
+		t.Fatalf("save identity: %v", err)
+	}
+	ident, err := identityRepo.FindByProvider(ctx, "google", "g-123")
+	if err != nil || ident.UserID != u.ID {
+		t.Fatalf("FindByProvider: %+v err=%v", ident, err)
+	}
+
+	// Sessions (2 families)
+	f1, f2 := uuid.NewString(), uuid.NewString()
+	for i, fid := range []string{f1, f2} {
+		if err := tokenRepo.Save(ctx, domain.RefreshToken{
+			ID:         uuid.NewString(),
+			FamilyID:   fid,
+			TokenHash:  "rt-hash-" + fid,
+			UserID:     u.ID,
+			UserAgent:  "test-agent",
+			IPAddress:  "127.0.0.1",
+			LastUsedAt: now.Add(time.Duration(i) * time.Second),
+			ExpiresAt:  now.Add(time.Hour),
+			CreatedAt:  now,
+		}); err != nil {
+			t.Fatalf("save refresh token %d: %v", i, err)
+		}
+	}
+	sessions, err := tokenRepo.ListActiveSessionsForUser(ctx, u.ID, now)
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("expected 2 sessions, got %d (err=%v)", len(sessions), err)
+	}
+	if err := tokenRepo.RevokeOtherFamiliesForUser(ctx, u.ID, f2); err != nil {
+		t.Fatalf("RevokeOtherFamiliesForUser: %v", err)
+	}
+	sessionsAfter, err := tokenRepo.ListActiveSessionsForUser(ctx, u.ID, now)
+	if err != nil || len(sessionsAfter) != 1 || sessionsAfter[0].FamilyID != f2 {
+		t.Fatalf("expected only f2 remaining, got %+v (err=%v)", sessionsAfter, err)
 	}
 }

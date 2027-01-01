@@ -33,6 +33,7 @@ const (
 	ctxKeyRequestID ctxKey = "request_id"
 	ctxKeyUserID    ctxKey = "user_id"
 	ctxKeyUserRole  ctxKey = "user_role"
+	ctxKeySessionID ctxKey = "session_id"
 )
 
 // RequestIDFromContext returns the request ID stored by requestIDMiddleware.
@@ -57,6 +58,14 @@ func UserRoleFromContext(ctx context.Context) string {
 		return v
 	}
 	return domain.RoleMember
+}
+
+// SessionIDFromContext returns the current session family ID stored by requireAuth.
+func SessionIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(ctxKeySessionID).(string); ok {
+		return v
+	}
+	return ""
 }
 
 func parseTrustedProxies(entries []string) []netip.Prefix {
@@ -94,6 +103,7 @@ func requestIDMiddleware(trusted []netip.Prefix) func(http.Handler) http.Handler
 			ctx = reqmeta.WithMetadata(ctx, reqmeta.Metadata{
 				RequestID: id,
 				IPAddress: clientIP(r, trusted),
+				UserAgent: r.UserAgent(),
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -170,7 +180,7 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id, X-Mock-Status, X-Mock-Delay-Ms, traceparent, tracestate")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Request-Id, X-Mock-Status, X-Mock-Delay-Ms, traceparent, tracestate")
 				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, X-Trace-Id, X-RateLimit-Remaining")
 			}
 			if r.Method == http.MethodOptions {
@@ -323,6 +333,7 @@ func requireAuth(jwt *security.JWTManager, next http.HandlerFunc) http.HandlerFu
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyUserID, claims.Subject)
 		ctx = context.WithValue(ctx, ctxKeyUserRole, claims.Role)
+		ctx = context.WithValue(ctx, ctxKeySessionID, claims.SessionID)
 		next(w, r.WithContext(ctx))
 	}
 }
@@ -336,6 +347,7 @@ func optionalAuth(jwt *security.JWTManager, next http.HandlerFunc) http.HandlerF
 			if claims, err := jwt.VerifyAccessToken(rawToken); err == nil {
 				ctx := context.WithValue(r.Context(), ctxKeyUserID, claims.Subject)
 				ctx = context.WithValue(ctx, ctxKeyUserRole, claims.Role)
+				ctx = context.WithValue(ctx, ctxKeySessionID, claims.SessionID)
 				r = r.WithContext(ctx)
 			}
 		}
@@ -399,4 +411,36 @@ func mockControlMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// routeRateLimit applies a tighter per-IP rate limit to sensitive auth endpoints.
+func routeRateLimit(prefix string, limitPerMinute int, store cache.Store, trusted []netip.Prefix, next http.HandlerFunc) http.HandlerFunc {
+	if limitPerMinute <= 0 || store == nil {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r, trusted)
+		allowed, remaining, retryAfter, err := store.AllowRateLimit(r.Context(), prefix+":"+ip, limitPerMinute, time.Minute)
+		if err != nil {
+			next(w, r)
+			return
+		}
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+		if !allowed {
+			secs := int(math.Ceil(retryAfter.Seconds()))
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeJSON(w, http.StatusTooManyRequests, errorEnvelope{
+				Error: errorBody{
+					Code:      "rate_limited",
+					Message:   "Too many authentication attempts. Please wait a moment and try again.",
+					RequestID: RequestIDFromContext(r.Context()),
+				},
+			})
+			return
+		}
+		next(w, r)
+	}
 }

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -16,27 +17,35 @@ import (
 // HandlerFunc processes one background job payload.
 type HandlerFunc func(ctx context.Context, payload []byte) error
 
-// Options controls how the background worker polls, retries, and schedules cleanup jobs.
+// Options controls how the background worker polls, leases, retries, and reaps jobs.
 type Options struct {
-	Concurrency     int
-	PollInterval    time.Duration
-	BaseBackoff     time.Duration
-	CleanupInterval time.Duration
-	Logger          *slog.Logger
-	Metrics         *telemetry.Metrics
+	Concurrency       int
+	PollInterval      time.Duration
+	BaseBackoff       time.Duration
+	LeaseDuration     time.Duration
+	HeartbeatInterval time.Duration
+	ReapInterval      time.Duration
+	CleanupInterval   time.Duration
+	WorkerID          string
+	Logger            *slog.Logger
+	Metrics           *telemetry.Metrics
 }
 
-// Runner polls the job repository and runs registered handlers with retries and graceful shutdown.
+// Runner polls the job repository and runs registered handlers with leases, heartbeats, reaping, and graceful shutdown.
 type Runner struct {
-	repo            domain.JobRepository
-	handlers        map[string]HandlerFunc
-	mu              sync.RWMutex
-	concurrency     int
-	pollInterval    time.Duration
-	baseBackoff     time.Duration
-	cleanupInterval time.Duration
-	log             *slog.Logger
-	metrics         *telemetry.Metrics
+	repo              domain.JobRepository
+	handlers          map[string]HandlerFunc
+	mu                sync.RWMutex
+	concurrency       int
+	pollInterval      time.Duration
+	baseBackoff       time.Duration
+	leaseDuration     time.Duration
+	heartbeatInterval time.Duration
+	reapInterval      time.Duration
+	cleanupInterval   time.Duration
+	workerID          string
+	log               *slog.Logger
+	metrics           *telemetry.Metrics
 }
 
 // NewRunner creates a new background job runner.
@@ -50,18 +59,37 @@ func NewRunner(repo domain.JobRepository, opts Options) *Runner {
 	if opts.BaseBackoff <= 0 {
 		opts.BaseBackoff = 5 * time.Second
 	}
+	if opts.LeaseDuration <= 0 {
+		opts.LeaseDuration = 30 * time.Second
+	}
+	if opts.HeartbeatInterval <= 0 {
+		opts.HeartbeatInterval = opts.LeaseDuration / 3
+		if opts.HeartbeatInterval <= 0 {
+			opts.HeartbeatInterval = time.Second
+		}
+	}
+	if opts.ReapInterval <= 0 {
+		opts.ReapInterval = 15 * time.Second
+	}
+	if opts.WorkerID == "" {
+		opts.WorkerID = uuid.NewString()
+	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
 	return &Runner{
-		repo:            repo,
-		handlers:        make(map[string]HandlerFunc),
-		concurrency:     opts.Concurrency,
-		pollInterval:    opts.PollInterval,
-		baseBackoff:     opts.BaseBackoff,
-		cleanupInterval: opts.CleanupInterval,
-		log:             opts.Logger,
-		metrics:         opts.Metrics,
+		repo:              repo,
+		handlers:          make(map[string]HandlerFunc),
+		concurrency:       opts.Concurrency,
+		pollInterval:      opts.PollInterval,
+		baseBackoff:       opts.BaseBackoff,
+		leaseDuration:     opts.LeaseDuration,
+		heartbeatInterval: opts.HeartbeatInterval,
+		reapInterval:      opts.ReapInterval,
+		cleanupInterval:   opts.CleanupInterval,
+		workerID:          opts.WorkerID,
+		log:               opts.Logger,
+		metrics:           opts.Metrics,
 	}
 }
 
@@ -72,15 +100,22 @@ func (r *Runner) Register(kind string, fn HandlerFunc) {
 	r.handlers[kind] = fn
 }
 
-// Start runs the worker pool until ctx is canceled, then waits for in-flight jobs to finish.
+// Start runs the worker pool and lease reaper until ctx is canceled, then waits for in-flight jobs to settle.
 func (r *Runner) Start(ctx context.Context) {
 	var wg sync.WaitGroup
 
+	// Recover expired leases from crashed workers right away and periodically.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r.reapLoop(ctx)
+	}()
+
 	for i := 0; i < r.concurrency; i++ {
 		wg.Add(1)
-		go func(workerID int) {
+		go func(slot int) {
 			defer wg.Done()
-			r.loop(ctx, workerID)
+			r.loop(ctx, slot)
 		}(i + 1)
 	}
 
@@ -95,10 +130,16 @@ func (r *Runner) Start(ctx context.Context) {
 	wg.Wait()
 }
 
+// ReapOnce requeues any processing jobs whose lease has expired.
+func (r *Runner) ReapOnce(ctx context.Context) (int64, error) {
+	return r.repo.RequeueExpiredLeases(ctx, time.Now().UTC())
+}
+
 // ProcessOnce claims and executes at most one due job. Returns true if a job was claimed.
 func (r *Runner) ProcessOnce(ctx context.Context) (bool, error) {
 	now := time.Now().UTC()
-	job, ok, err := r.repo.ClaimNext(ctx, now)
+	leaseUntil := now.Add(r.leaseDuration)
+	job, ok, err := r.repo.ClaimNext(ctx, now, leaseUntil, r.workerID)
 	if err != nil {
 		return false, err
 	}
@@ -110,14 +151,43 @@ func (r *Runner) ProcessOnce(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (r *Runner) loop(ctx context.Context, workerID int) {
+func (r *Runner) reapLoop(ctx context.Context) {
+	r.reapWithLog(ctx)
+	ticker := time.NewTicker(r.reapInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.reapWithLog(ctx)
+		}
+	}
+}
+
+func (r *Runner) reapWithLog(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	reaped, err := r.ReapOnce(ctx)
+	if err != nil {
+		r.log.Warn("worker failed to reap expired leases", "error", err)
+		return
+	}
+	if reaped > 0 {
+		r.log.Info("requeued expired background jobs", "count", reaped)
+	}
+}
+
+func (r *Runner) loop(ctx context.Context, slot int) {
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		claimed, err := r.ProcessOnce(ctx)
-		if err != nil {
-			r.log.Error("worker failed to claim job", "worker_id", workerID, "error", err)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			r.log.Error("worker failed to claim job", "worker_slot", slot, "error", err)
 		}
 		if claimed {
 			continue
@@ -166,53 +236,98 @@ func (r *Runner) execute(ctx context.Context, job domain.Job) {
 	now := time.Now().UTC()
 	if !ok {
 		errMsg := fmt.Sprintf("no handler registered for job kind %q", job.Kind)
-		r.log.Error("unknown job kind", "job_id", job.ID, "kind", job.Kind)
-		_ = r.repo.MarkFailed(ctx, job.ID, errMsg, nil, now)
-		r.metrics.ObserveJob(job.Kind, "failed")
+		r.log.Error("background job has no handler", "job_id", job.ID, "kind", job.Kind)
+		_ = r.repo.MarkFailed(context.Background(), job.ID, errMsg, nil, now)
+		if r.metrics != nil {
+			r.metrics.ObserveJob(job.Kind, "dead")
+		}
 		return
 	}
 
-	if err := fn(ctx, job.Payload); err != nil {
-		if job.Attempts < job.MaxAttempts {
-			delay := r.backoff(job.Attempts)
-			retryAt := now.Add(delay)
-			r.log.Warn("job failed, scheduling retry",
-				"job_id", job.ID,
-				"kind", job.Kind,
-				"attempt", job.Attempts,
-				"max_attempts", job.MaxAttempts,
-				"retry_in", delay.String(),
-				"error", err,
-			)
-			_ = r.repo.MarkFailed(ctx, job.ID, err.Error(), &retryAt, now)
-			r.metrics.ObserveJob(job.Kind, "retried")
-			return
+	// Renew the lease in the background while the handler runs.
+	hbCtx, stopHeartbeat := context.WithCancel(context.Background())
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		ticker := time.NewTicker(r.heartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				t := time.Now().UTC()
+				if err := r.repo.RenewLease(hbCtx, job.ID, r.workerID, t.Add(r.leaseDuration), t); err != nil && hbCtx.Err() == nil {
+					r.log.Warn("failed to renew job lease", "job_id", job.ID, "error", err)
+				}
+			}
 		}
+	}()
 
-		r.log.Error("job reached max attempts and failed",
+	err := fn(ctx, job.Payload)
+	stopHeartbeat()
+	<-hbDone
+
+	finishCtx, cancelFinish := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelFinish()
+
+	if err == nil {
+		if markErr := r.repo.MarkCompleted(finishCtx, job.ID, time.Now().UTC()); markErr != nil {
+			r.log.Error("failed to mark job completed", "job_id", job.ID, "error", markErr)
+		}
+		if r.metrics != nil {
+			r.metrics.ObserveJob(job.Kind, "completed")
+		}
+		return
+	}
+
+	// On graceful shutdown, release the in-flight job back to pending without burning an attempt.
+	if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		if relErr := r.repo.ReleaseJob(finishCtx, job.ID, r.workerID, time.Now().UTC()); relErr != nil {
+			r.log.Error("failed to release job on shutdown", "job_id", job.ID, "error", relErr)
+		} else {
+			r.log.Info("released in-flight job on shutdown", "job_id", job.ID, "kind", job.Kind)
+		}
+		return
+	}
+
+	var retryAt *time.Time
+	status := "dead"
+	if job.Attempts < job.MaxAttempts {
+		delay := r.backoff(job.Attempts)
+		next := time.Now().UTC().Add(delay)
+		retryAt = &next
+		status = "retry"
+		r.log.Warn("background job failed, scheduling retry",
+			"job_id", job.ID,
+			"kind", job.Kind,
+			"attempt", job.Attempts,
+			"max_attempts", job.MaxAttempts,
+			"retry_at", next.Format(time.RFC3339),
+			"error", err,
+		)
+	} else {
+		r.log.Error("background job moved to dead after max attempts",
 			"job_id", job.ID,
 			"kind", job.Kind,
 			"attempts", job.Attempts,
 			"error", err,
 		)
-		_ = r.repo.MarkFailed(ctx, job.ID, err.Error(), nil, now)
-		r.metrics.ObserveJob(job.Kind, "failed")
-		return
 	}
 
-	_ = r.repo.MarkCompleted(ctx, job.ID, time.Now().UTC())
-	r.metrics.ObserveJob(job.Kind, "completed")
-	r.log.Info("job completed", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts)
+	if markErr := r.repo.MarkFailed(finishCtx, job.ID, err.Error(), retryAt, time.Now().UTC()); markErr != nil {
+		r.log.Error("failed to record job failure", "job_id", job.ID, "error", markErr)
+	}
+	if r.metrics != nil {
+		r.metrics.ObserveJob(job.Kind, status)
+	}
 }
 
 func (r *Runner) backoff(attempt int) time.Duration {
-	if attempt < 1 {
-		attempt = 1
-	}
 	factor := math.Pow(2, float64(attempt-1))
 	delay := time.Duration(float64(r.baseBackoff) * factor)
-	if delay > 15*time.Minute {
-		return 15 * time.Minute
+	if delay > 30*time.Minute {
+		return 30 * time.Minute
 	}
 	return delay
 }

@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -161,5 +162,192 @@ func TestOAuthPasswordAndAuthorizationCodeGrants(t *testing.T) {
 		RedirectURI:  memory.DemoRedirectURI,
 	}); err == nil {
 		t.Fatalf("expected second use of auth code to fail")
+	}
+}
+
+func TestPasswordResetRevokesSessionsAndIsSingleUse(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewStore()
+	jwtMgr, err := security.NewEphemeralJWTManager("hg-unified-test", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("jwt manager: %v", err)
+	}
+	svc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtMgr, 24*time.Hour).
+		WithJobs(store.JobRepo()).
+		WithAuthTokens(store.AuthTokenRepo())
+
+	res, err := svc.SignUp(ctx, authuc.SignUpInput{
+		Email:    "reset@example.com",
+		Password: "OldPassword123!",
+		Name:     "Reset User",
+	})
+	if err != nil {
+		t.Fatalf("SignUp: %v", err)
+	}
+
+	// Unknown email must succeed silently (no enumeration).
+	if err := svc.RequestPasswordReset(ctx, "nobody@example.com"); err != nil {
+		t.Fatalf("RequestPasswordReset unknown email: %v", err)
+	}
+
+	if err := svc.RequestPasswordReset(ctx, "reset@example.com"); err != nil {
+		t.Fatalf("RequestPasswordReset known email: %v", err)
+	}
+
+	var resetToken string
+	for _, j := range store.ListJobs() {
+		if j.Kind == authuc.JobKindEmailPasswordReset {
+			var p map[string]string
+			_ = json.Unmarshal(j.Payload, &p)
+			resetToken = p["token"]
+			break
+		}
+	}
+	if resetToken == "" {
+		t.Fatalf("expected password reset job with token")
+	}
+
+	if err := svc.ResetPassword(ctx, resetToken, "NewPassword456!"); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+
+	// Reusing the same reset token must fail.
+	if err := svc.ResetPassword(ctx, resetToken, "AnotherPass789!"); err == nil {
+		t.Fatalf("expected reused reset token to fail")
+	}
+
+	// Old refresh token must be revoked.
+	if _, err := svc.Refresh(ctx, res.Tokens.RefreshToken); err == nil {
+		t.Fatalf("expected old refresh token to be revoked after password reset")
+	}
+
+	// New password must sign in cleanly.
+	if _, err := svc.SignIn(ctx, authuc.SignInInput{
+		Email:    "reset@example.com",
+		Password: "NewPassword456!",
+	}); err != nil {
+		t.Fatalf("SignIn with new password: %v", err)
+	}
+}
+
+func TestEmailVerificationFlowAndEnforcement(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewStore()
+	jwtMgr, err := security.NewEphemeralJWTManager("hg-unified-test", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("jwt manager: %v", err)
+	}
+	svc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtMgr, 24*time.Hour).
+		WithJobs(store.JobRepo()).
+		WithAuthTokens(store.AuthTokenRepo()).
+		WithRequireEmailVerification(true)
+
+	res, err := svc.SignUp(ctx, authuc.SignUpInput{
+		Email:    "verify@example.com",
+		Password: "Password123!",
+		Name:     "Verify User",
+	})
+	if err != nil {
+		t.Fatalf("SignUp: %v", err)
+	}
+
+	// Blocked from signing in while unverified when RequireEmailVerification=true.
+	if _, err := svc.SignIn(ctx, authuc.SignInInput{
+		Email:    "verify@example.com",
+		Password: "Password123!",
+	}); err == nil {
+		t.Fatalf("expected unverified user to be blocked from signing in")
+	}
+
+	if err := svc.ResendVerificationEmail(ctx, res.User.ID); err != nil {
+		t.Fatalf("ResendVerificationEmail: %v", err)
+	}
+
+	var verifyToken string
+	for _, j := range store.ListJobs() {
+		if j.Kind == authuc.JobKindEmailVerify {
+			var p map[string]string
+			_ = json.Unmarshal(j.Payload, &p)
+			verifyToken = p["token"]
+			break
+		}
+	}
+	if verifyToken == "" {
+		t.Fatalf("expected email verification token in jobs")
+	}
+
+	verifiedUser, err := svc.VerifyEmail(ctx, verifyToken)
+	if err != nil {
+		t.Fatalf("VerifyEmail: %v", err)
+	}
+	if verifiedUser.EmailVerifiedAt == nil {
+		t.Fatalf("expected EmailVerifiedAt to be set")
+	}
+
+	if _, err := svc.SignIn(ctx, authuc.SignInInput{
+		Email:    "verify@example.com",
+		Password: "Password123!",
+	}); err != nil {
+		t.Fatalf("SignIn after verification: %v", err)
+	}
+}
+
+func TestSocialSignInAndSessionManagement(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewStore()
+	jwtMgr, err := security.NewEphemeralJWTManager("hg-unified-test", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("jwt manager: %v", err)
+	}
+	svc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtMgr, 24*time.Hour).
+		WithIdentities(store.IdentityRepo()).
+		WithSocialProvider(authuc.NewMockSocialProvider("google")).
+		WithSocialProvider(authuc.NewMockSocialProvider("github"))
+
+	providers := svc.EnabledProviders()
+	if len(providers) != 2 || providers[0] != "github" || providers[1] != "google" {
+		t.Fatalf("unexpected enabled providers: %v", providers)
+	}
+
+	// Google sign-in creates account + session 1
+	_, _, verifier1, err := svc.StartSocialAuth("google", "http://localhost/cb")
+	if err != nil {
+		t.Fatalf("StartSocialAuth google: %v", err)
+	}
+	g1, err := svc.CompleteSocialAuth(ctx, "google", "mock-code-google", verifier1, "http://localhost/cb")
+	if err != nil {
+		t.Fatalf("CompleteSocialAuth google 1: %v", err)
+	}
+
+	// Second Google sign-in reuses same user and creates session 2
+	_, _, verifier2, err := svc.StartSocialAuth("google", "http://localhost/cb")
+	if err != nil {
+		t.Fatalf("StartSocialAuth google 2: %v", err)
+	}
+	g2, err := svc.CompleteSocialAuth(ctx, "google", "mock-code-google", verifier2, "http://localhost/cb")
+	if err != nil {
+		t.Fatalf("CompleteSocialAuth google 2: %v", err)
+	}
+	if g1.User.ID != g2.User.ID {
+		t.Fatalf("expected same user on repeat social sign-in")
+	}
+
+	claims2, err := jwtMgr.VerifyAccessToken(g2.Tokens.AccessToken)
+	if err != nil || claims2.SessionID == "" {
+		t.Fatalf("expected sid claim in access token, err=%v", err)
+	}
+
+	sessions, err := svc.ListSessions(ctx, g2.User.ID, claims2.SessionID)
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("expected 2 active sessions, got %d (err=%v)", len(sessions), err)
+	}
+
+	if err := svc.RevokeOtherSessions(ctx, g2.User.ID, claims2.SessionID); err != nil {
+		t.Fatalf("RevokeOtherSessions: %v", err)
+	}
+
+	remaining, err := svc.ListSessions(ctx, g2.User.ID, claims2.SessionID)
+	if err != nil || len(remaining) != 1 || !remaining[0].Current {
+		t.Fatalf("expected only current session remaining, got %+v (err=%v)", remaining, err)
 	}
 }

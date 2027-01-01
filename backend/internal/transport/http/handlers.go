@@ -2,6 +2,8 @@ package httptransport
 
 import (
 	"context"
+	"encoding/json"
+	"net/url"
 	"net/http"
 	"os"
 	"strconv"
@@ -28,7 +30,14 @@ type handlers struct {
 	// +gen:feature-handler-fields
 	readyCheck  ReadinessCheck
 	mode        string
-	openAPIPath string
+	openAPIPath    string
+	cookieSecure   bool
+	refreshTTL     time.Duration
+	allowedOrigins    []string
+	appWebURL         string
+	appAPIURL         string
+	oauthCookieSecret []byte
+	mockOutbox        func() []domain.Job
 }
 
 func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {
@@ -113,6 +122,7 @@ func (h *handlers) signUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	h.setAuthCookies(w, r, res.Tokens.RefreshToken)
 	writeData(w, http.StatusCreated, res)
 }
 
@@ -127,6 +137,7 @@ func (h *handlers) signIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	h.setAuthCookies(w, r, res.Tokens.RefreshToken)
 	writeData(w, http.StatusOK, res)
 }
 
@@ -135,28 +146,39 @@ type refreshBody struct {
 }
 
 func (h *handlers) refresh(w http.ResponseWriter, r *http.Request) {
-	var body refreshBody
-	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	res, err := h.auth.Refresh(r.Context(), body.RefreshToken)
+	token, usedCookie, err := h.decodeOptionalRefreshToken(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	if token == "" {
+		writeError(w, r, apperr.Unauthorized("Missing refresh token."))
+		return
+	}
+	res, err := h.auth.Refresh(r.Context(), token)
+	if err != nil {
+		if usedCookie {
+			h.clearAuthCookies(w, r)
+		}
+		writeError(w, r, err)
+		return
+	}
+	h.setAuthCookies(w, r, res.Tokens.RefreshToken)
 	writeData(w, http.StatusOK, res)
 }
 
 func (h *handlers) signOut(w http.ResponseWriter, r *http.Request) {
-	var body refreshBody
-	if err := decodeJSON(r, &body); err != nil {
+	token, _, err := h.decodeOptionalRefreshToken(r)
+	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if err := h.auth.SignOut(r.Context(), body.RefreshToken); err != nil {
-		writeError(w, r, err)
-		return
+	h.clearAuthCookies(w, r)
+	if token != "" {
+		if err := h.auth.SignOut(r.Context(), token); err != nil {
+			writeError(w, r, err)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -189,6 +211,7 @@ func (h *handlers) oauthToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	h.setAuthCookies(w, r, pair.RefreshToken)
 	writeJSON(w, http.StatusOK, pair)
 }
 
@@ -397,4 +420,176 @@ func parseIntQuery(raw string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+type forgotPasswordBody struct {
+	Email string `json:"email"`
+}
+
+func (h *handlers) forgotPassword(w http.ResponseWriter, r *http.Request) {
+	var body forgotPasswordBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	_ = h.auth.RequestPasswordReset(r.Context(), body.Email)
+	writeData(w, http.StatusAccepted, map[string]string{
+		"message": "If an account exists for that email, a reset link has been sent.",
+	})
+}
+
+type resetPasswordBody struct {
+	Token    string `json:"token"`
+	Password string `json:"password"`
+}
+
+func (h *handlers) resetPassword(w http.ResponseWriter, r *http.Request) {
+	var body resetPasswordBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := h.auth.ResetPassword(r.Context(), body.Token, body.Password); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	h.clearAuthCookies(w, r)
+	writeData(w, http.StatusOK, map[string]string{
+		"message": "Password has been reset. Please sign in again.",
+	})
+}
+
+type verifyEmailBody struct {
+	Token string `json:"token"`
+}
+
+func (h *handlers) verifyEmail(w http.ResponseWriter, r *http.Request) {
+	var body verifyEmailBody
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	user, err := h.auth.VerifyEmail(r.Context(), body.Token)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, user)
+}
+
+func (h *handlers) resendVerificationEmail(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.ResendVerificationEmail(r.Context(), UserIDFromContext(r.Context())); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusAccepted, map[string]string{
+		"message": "Verification email sent.",
+	})
+}
+
+func (h *handlers) listAuthProviders(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, map[string]any{
+		"providers": h.auth.EnabledProviders(),
+	})
+}
+
+func (h *handlers) oauthCallbackURL(r *http.Request, provider string) string {
+	base := h.appAPIURL
+	if base == "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+	return base + "/v1/auth/oauth/" + url.PathEscape(provider) + "/callback"
+}
+
+func (h *handlers) socialAuthStart(w http.ResponseWriter, r *http.Request) {
+	provider := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	callbackURI := h.oauthCallbackURL(r, provider)
+	authURL, state, verifier, err := h.auth.StartSocialAuth(provider, callbackURI)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	h.setOAuthStateCookie(w, r, provider, state, verifier)
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+func (h *handlers) socialAuthCallback(w http.ResponseWriter, r *http.Request) {
+	provider := strings.ToLower(strings.TrimSpace(r.PathValue("provider")))
+	stateCookie, err := h.readAndClearOAuthStateCookie(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if stateCookie.Provider != provider || stateCookie.State != r.URL.Query().Get("state") {
+		writeError(w, r, apperr.BadRequest("OAuth state does not match."))
+		return
+	}
+
+	code := r.URL.Query().Get("code")
+	callbackURI := h.oauthCallbackURL(r, provider)
+	res, err := h.auth.CompleteSocialAuth(r.Context(), provider, code, stateCookie.CodeVerifier, callbackURI)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	h.setAuthCookies(w, r, res.Tokens.RefreshToken)
+
+	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		writeData(w, http.StatusOK, res)
+		return
+	}
+	webURL := h.appWebURL
+	if webURL == "" {
+		webURL = "http://localhost:5173"
+	}
+	http.Redirect(w, r, webURL+"/auth/callback?provider="+url.QueryEscape(provider), http.StatusFound)
+}
+
+func (h *handlers) listSessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := h.auth.ListSessions(r.Context(), UserIDFromContext(r.Context()), SessionIDFromContext(r.Context()))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, sessions)
+}
+
+func (h *handlers) revokeSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("id")
+	if err := h.auth.RevokeSession(r.Context(), UserIDFromContext(r.Context()), sessionID); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if sessionID == SessionIDFromContext(r.Context()) {
+		h.clearAuthCookies(w, r)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handlers) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.RevokeOtherSessions(r.Context(), UserIDFromContext(r.Context()), SessionIDFromContext(r.Context())); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handlers) listMockOutbox(w http.ResponseWriter, _ *http.Request) {
+	jobs := h.mockOutbox()
+	out := make([]map[string]any, 0, len(jobs))
+	for _, j := range jobs {
+		var payload map[string]any
+		_ = json.Unmarshal(j.Payload, &payload)
+		out = append(out, map[string]any{
+			"id":         j.ID,
+			"kind":       j.Kind,
+			"payload":    payload,
+			"created_at": j.CreatedAt,
+		})
+	}
+	writeData(w, http.StatusOK, out)
 }

@@ -123,3 +123,39 @@ func TestLoadDotEnv(t *testing.T) {
 		t.Fatalf("expected LoadDotEnv to skip in production, got %q", got)
 	}
 }
+
+func TestAutoMigrateDefaultByEnvironment(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/hg_unified")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+	t.Setenv("JWT_PRIVATE_KEY_PEM", "dummy-private")
+	t.Setenv("JWT_PUBLIC_KEY_PEM", "dummy-public")
+	t.Setenv("AUTO_MIGRATE", "")
+
+	t.Setenv("APP_ENV", "production")
+	prodCfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("unexpected error in production: %v", err)
+	}
+	if prodCfg.AutoMigrate {
+		t.Fatalf("expected AutoMigrate to default to false in production")
+	}
+
+	t.Setenv("AUTO_MIGRATE", "true")
+	prodOptIn, err := config.Load()
+	if err != nil {
+		t.Fatalf("unexpected error with explicit AUTO_MIGRATE=true: %v", err)
+	}
+	if !prodOptIn.AutoMigrate {
+		t.Fatalf("expected explicit AUTO_MIGRATE=true to be honored in production")
+	}
+
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AUTO_MIGRATE", "")
+	devCfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("unexpected error in development: %v", err)
+	}
+	if !devCfg.AutoMigrate {
+		t.Fatalf("expected AutoMigrate to default to true in development")
+	}
+}

@@ -9,6 +9,7 @@ export type Post = Schemas["Post"];
 export type Pagination = Schemas["Pagination"];
 export type HealthResponse = Schemas["HealthResponse"];
 export type AuditLog = Schemas["AuditLog"];
+export type Session = Schemas["Session"];
 export type CreatePostRequest = Schemas["CreatePostRequest"];
 export type UpdatePostRequest = Schemas["UpdatePostRequest"];
 export type UpdateUserRequest = Schemas["UpdateUserRequest"];

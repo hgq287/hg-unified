@@ -35,6 +35,19 @@ type Config struct {
 	AccessTokenTTL           time.Duration
 	RefreshTokenTTL          time.Duration
 	RateLimitPerMinute       int
+	AuthRateLimitPerMinute   int
+	AppWebURL                string
+	AppAPIURL                string
+	RequireEmailVerification bool
+	SMTPHost                 string
+	SMTPPort                 int
+	SMTPUsername             string
+	SMTPPassword             string
+	SMTPFrom                 string
+	GoogleClientID           string
+	GoogleClientSecret       string
+	GitHubClientID           string
+	GitHubClientSecret       string
 	OpenAPIPath              string
 	EnableDocs               bool
 	RedisURL                 string
@@ -85,7 +98,8 @@ func loadRaw() (Config, []string) {
 		corsRaw = defaultOrigins
 	}
 
-	autoMigrate, err := parseEnvBool("AUTO_MIGRATE", true)
+	defaultAutoMigrate := strings.ToLower(strings.TrimSpace(appEnv)) != "production"
+	autoMigrate, err := parseEnvBool("AUTO_MIGRATE", defaultAutoMigrate)
 	if err != nil {
 		parseErrs = append(parseErrs, err.Error())
 	}
@@ -98,6 +112,18 @@ func loadRaw() (Config, []string) {
 		parseErrs = append(parseErrs, err.Error())
 	}
 	rateLimit, err := parseEnvInt("RATE_LIMIT_PER_MINUTE", 120)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	authRateLimit, err := parseEnvInt("AUTH_RATE_LIMIT_PER_MINUTE", 15)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	requireVerify, err := parseEnvBool("REQUIRE_EMAIL_VERIFICATION", false)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+	smtpPort, err := parseEnvInt("SMTP_PORT", 1025)
 	if err != nil {
 		parseErrs = append(parseErrs, err.Error())
 	}
@@ -135,6 +161,19 @@ func loadRaw() (Config, []string) {
 		AccessTokenTTL:           accessTTL,
 		RefreshTokenTTL:          refreshTTL,
 		RateLimitPerMinute:       rateLimit,
+		AuthRateLimitPerMinute:   authRateLimit,
+		AppWebURL:                strings.TrimRight(envOr("APP_WEB_URL", "http://localhost:5173"), "/"),
+		AppAPIURL:                strings.TrimRight(envOr("APP_API_URL", "http://localhost:"+envOr("PORT", "8080")), "/"),
+		RequireEmailVerification: requireVerify,
+		SMTPHost:                 strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		SMTPPort:                 smtpPort,
+		SMTPUsername:             strings.TrimSpace(os.Getenv("SMTP_USERNAME")),
+		SMTPPassword:             os.Getenv("SMTP_PASSWORD"),
+		SMTPFrom:                 envOr("SMTP_FROM", "no-reply@hg-unified.local"),
+		GoogleClientID:           strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
+		GoogleClientSecret:       strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
+		GitHubClientID:           strings.TrimSpace(os.Getenv("GITHUB_CLIENT_ID")),
+		GitHubClientSecret:       strings.TrimSpace(os.Getenv("GITHUB_CLIENT_SECRET")),
 		OpenAPIPath:              openAPIPath,
 		EnableDocs:               enableDocs,
 		RedisURL:                 strings.TrimSpace(os.Getenv("REDIS_URL")),

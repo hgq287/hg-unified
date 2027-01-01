@@ -6,7 +6,8 @@
     "signOut": "Sign out",
     "darkMode": "Dark mode",
     "lightMode": "Light mode",
-    "language": "Language"
+    "language": "Language",
+    "security": "Security"
   },
   "auth": {
     "signInTitle": "Sign in",
@@ -25,7 +26,28 @@
     "signedInToast": "Signed in successfully.",
     "signedUpToast": "Account created. Welcome!",
     "signedOutToast": "Signed out.",
-    "unreachableError": "Could not reach the backend server."
+    "unreachableError": "Could not reach the backend server.",
+    "forgotPasswordLink": "Forgot password?",
+    "forgotTitle": "Forgot password",
+    "forgotSubtitle": "Enter your email and we will send a single-use reset link.",
+    "sendResetLink": "Send reset link",
+    "backToSignIn": "Back to Sign in",
+    "resetTitle": "Reset password",
+    "resetSubtitle": "Choose a new password for your account.",
+    "resetToken": "Reset token",
+    "newPassword": "New password",
+    "resetButton": "Reset password",
+    "tokenRequired": "Token is required.",
+    "verifyTitle": "Verify email",
+    "verifySubtitle": "Confirm your email address using the link or token we sent you.",
+    "verifyToken": "Verification token",
+    "verifyButton": "Verify email",
+    "verifySuccess": "Your email address is now verified.",
+    "continueWithGoogle": "Continue with Google",
+    "continueWithGitHub": "Continue with GitHub",
+    "oauthCompleting": "Completing sign in...",
+    "oauthFailedTitle": "Sign in failed",
+    "oauthFailedMessage": "Could not complete social sign in. Please try again."
   },
   "dashboard": {
     "welcome": "Welcome back, {name}",
@@ -61,5 +83,23 @@
     "description": "The page you are looking for does not exist or may have moved.",
     "backHome": "Back to Dashboard",
     "backSignIn": "Go to Sign in"
+  },
+  "security": {
+    "title": "Security",
+    "subtitle": "Manage your email verification status and active sessions.",
+    "emailStatus": "Email verification",
+    "verified": "Verified",
+    "unverified": "Not verified",
+    "resendVerification": "Resend verification email",
+    "sessionsTitle": "Active sessions",
+    "sessionsSubtitle": "Devices currently signed in to your account.",
+    "revokeOthers": "Sign out other devices",
+    "currentSession": "Current",
+    "unknownDevice": "Unknown device",
+    "lastUsed": "Last active",
+    "noSessionsTitle": "No active sessions",
+    "noSessionsDesc": "Sign in to start a session.",
+    "sessionRevoked": "Session signed out.",
+    "othersRevoked": "Signed out all other devices."
   }
 }

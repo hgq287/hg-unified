@@ -19,7 +19,7 @@ export class ApiError extends Error {
 
 export interface TokenStorage {
   getAccessToken(): string | null;
-  getRefreshToken(): string | null;
+  setAccessToken(token: string | null): void;
   setTokens(tokens: TokenPair): void;
   clear(): void;
 }
@@ -28,6 +28,7 @@ export interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   auth?: boolean;
+  csrf?: boolean;
   headers?: Record<string, string>;
   mockStatus?: number;
   mockDelayMs?: number;
@@ -37,33 +38,50 @@ export interface ApiClientOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   storage: TokenStorage;
+  getCsrfToken?: () => string | null;
   onAuthExpired?: () => void;
 }
 
-// Creates a typed HTTP client with automatic Bearer token attach and single-flight refresh on 401.
+// Reads a cookie value by name from document.cookie when running in a browser.
+export function readCookie(name: string): string | null {
+  if (typeof document === "undefined" || !document.cookie) {
+    return null;
+  }
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+// Creates a typed HTTP client with in-memory access token and cookie + CSRF single-flight refresh.
 export function createApiClient(opts: ApiClientOptions) {
   const baseUrl = (opts.baseUrl ?? appConfig.apiBaseUrl).replace(/\/+$/, "");
   const fetchFn = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  let refreshInFlight: Promise<string | null> | null = null;
+  const getCsrf = opts.getCsrfToken ?? (() => readCookie("hg_csrf_token"));
+  let refreshInFlight: Promise<AuthPayload | null> | null = null;
 
-  async function refreshAccessToken(): Promise<string | null> {
+  async function refreshSession(): Promise<AuthPayload | null> {
     if (refreshInFlight) {
       return refreshInFlight;
     }
 
-    const refreshToken = opts.storage.getRefreshToken();
-    if (!refreshToken) {
-      opts.storage.clear();
-      opts.onAuthExpired?.();
-      return null;
-    }
-
     refreshInFlight = (async () => {
       try {
+        const headers: Record<string, string> = {
+          Accept: "application/json",
+        };
+        const csrfToken = getCsrf();
+        if (csrfToken) {
+          headers["X-CSRF-Token"] = csrfToken;
+        }
         const res = await fetchFn(`${baseUrl}/v1/auth/refresh`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refresh_token: refreshToken }),
+          headers,
+          credentials: "include",
         });
         if (!res.ok) {
           opts.storage.clear();
@@ -72,7 +90,7 @@ export function createApiClient(opts: ApiClientOptions) {
         }
         const json = (await res.json()) as DataResponse<AuthPayload>;
         opts.storage.setTokens(json.data.tokens);
-        return json.data.tokens.access_token;
+        return json.data;
       } catch {
         opts.storage.clear();
         opts.onAuthExpired?.();
@@ -106,7 +124,14 @@ export function createApiClient(opts: ApiClientOptions) {
       }
     }
 
-    // Optional dev helpers for testing loading/error states against cmd/mock.
+    if (options.csrf) {
+      const csrfToken = getCsrf();
+      if (csrfToken) {
+        headers["X-CSRF-Token"] = csrfToken;
+      }
+    }
+
+    // Optional dev helpers for testing loading and error states against cmd/mock.
     if (options.mockStatus !== undefined) {
       headers["X-Mock-Status"] = String(options.mockStatus);
     }
@@ -117,12 +142,13 @@ export function createApiClient(opts: ApiClientOptions) {
     const response = await fetchFn(`${baseUrl}${path}`, {
       method: options.method ?? "GET",
       headers,
+      credentials: "include",
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
 
     if (response.status === 401 && options.auth && !retried) {
-      const newToken = await refreshAccessToken();
-      if (newToken) {
+      const refreshed = await refreshSession();
+      if (refreshed?.tokens.access_token) {
         return request<T>(path, options, true);
       }
     }
@@ -152,25 +178,26 @@ export function createApiClient(opts: ApiClientOptions) {
     return parsed as T;
   }
 
-  return { request };
+  return { request, refreshSession };
 }
 
-const ACCESS_KEY = "hg_access_token";
-const REFRESH_KEY = "hg_refresh_token";
+// Access token stays in memory only so XSS cannot read it from localStorage.
+// The refresh token lives in an httpOnly cookie managed by the backend.
+let inMemoryAccessToken: string | null = null;
 
-export const browserTokenStorage: TokenStorage = {
-  getAccessToken: () => localStorage.getItem(ACCESS_KEY),
-  getRefreshToken: () => localStorage.getItem(REFRESH_KEY),
+export const memoryTokenStorage: TokenStorage = {
+  getAccessToken: () => inMemoryAccessToken,
+  setAccessToken: (token: string | null) => {
+    inMemoryAccessToken = token;
+  },
   setTokens: (tokens: TokenPair) => {
-    localStorage.setItem(ACCESS_KEY, tokens.access_token);
-    localStorage.setItem(REFRESH_KEY, tokens.refresh_token);
+    inMemoryAccessToken = tokens.access_token;
   },
   clear: () => {
-    localStorage.removeItem(ACCESS_KEY);
-    localStorage.removeItem(REFRESH_KEY);
+    inMemoryAccessToken = null;
   },
 };
 
 export const apiClient = createApiClient({
-  storage: browserTokenStorage,
+  storage: memoryTokenStorage,
 });

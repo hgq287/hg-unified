@@ -42,7 +42,11 @@ func newTestRouter(t *testing.T, mockMode bool, rateLimit int) http.Handler {
 	auditSvc := audituc.NewService(store.AuditRepo(), nil)
 	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwt, 24*time.Hour).
 		WithAudit(auditSvc).
-		WithJobs(store.JobRepo())
+		WithJobs(store.JobRepo()).
+		WithAuthTokens(store.AuthTokenRepo()).
+		WithIdentities(store.IdentityRepo()).
+		WithSocialProvider(authuc.NewMockSocialProvider("google")).
+		WithSocialProvider(authuc.NewMockSocialProvider("github"))
 	userSvc := useruc.NewService(store).WithAudit(auditSvc)
 	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc).WithCache(cacheStore)
 
@@ -57,6 +61,8 @@ func newTestRouter(t *testing.T, mockMode bool, rateLimit int) http.Handler {
 		AllowedOrigins:     []string{"http://localhost:5173"},
 		RateLimitPerMinute: rateLimit,
 		MockMode:           mockMode,
+		AppWebURL:          "http://localhost:5173",
+		MockOutbox:         store.ListJobs,
 	})
 }
 
@@ -485,5 +491,163 @@ func TestTrustedProxiesRateLimit(t *testing.T) {
 	trustedRouter.ServeHTTP(pr2, p2)
 	if pr2.Code != http.StatusOK {
 		t.Fatalf("trusted proxy different client expected 200, got %d", pr2.Code)
+	}
+}
+
+func TestCookieRefreshAndSignOutWithCSRF(t *testing.T) {
+	router := newTestRouter(t, false, 0)
+
+	// 1. Sign in and capture httpOnly refresh cookie and CSRF cookie.
+	signInReq := httptest.NewRequest(http.MethodPost, "/v1/auth/signin", strings.NewReader(`{"email":"demo@example.com","password":"DemoPass123!"}`))
+	signInReq.Header.Set("Content-Type", "application/json")
+	signInRec := httptest.NewRecorder()
+	router.ServeHTTP(signInRec, signInReq)
+	if signInRec.Code != http.StatusOK {
+		t.Fatalf("signin expected 200, got %d: %s", signInRec.Code, signInRec.Body.String())
+	}
+
+	var refreshCookie, csrfCookie *http.Cookie
+	for _, c := range signInRec.Result().Cookies() {
+		switch c.Name {
+		case "hg_refresh_token":
+			refreshCookie = c
+		case "hg_csrf_token":
+			csrfCookie = c
+		}
+	}
+	if refreshCookie == nil || !refreshCookie.HttpOnly || refreshCookie.Path != "/v1/auth" {
+		t.Fatalf("expected httpOnly hg_refresh_token cookie scoped to /v1/auth, got %+v", refreshCookie)
+	}
+	if csrfCookie == nil || csrfCookie.HttpOnly {
+		t.Fatalf("expected readable hg_csrf_token cookie, got %+v", csrfCookie)
+	}
+
+	// 2. Cookie refresh WITHOUT X-CSRF-Token must fail with 403.
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", nil)
+	noCSRFReq.AddCookie(refreshCookie)
+	noCSRFReq.AddCookie(csrfCookie)
+	noCSRFRec := httptest.NewRecorder()
+	router.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("refresh without CSRF header expected 403, got %d", noCSRFRec.Code)
+	}
+
+	// 3. Cookie refresh with mismatched X-CSRF-Token must fail with 403.
+	badCSRFReq := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", nil)
+	badCSRFReq.AddCookie(refreshCookie)
+	badCSRFReq.AddCookie(csrfCookie)
+	badCSRFReq.Header.Set("X-CSRF-Token", "wrong-token")
+	badCSRFRec := httptest.NewRecorder()
+	router.ServeHTTP(badCSRFRec, badCSRFReq)
+	if badCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("refresh with mismatched CSRF expected 403, got %d", badCSRFRec.Code)
+	}
+
+	// 4. Cookie refresh with valid X-CSRF-Token succeeds and rotates refresh cookie.
+	okReq := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", nil)
+	okReq.AddCookie(refreshCookie)
+	okReq.AddCookie(csrfCookie)
+	okReq.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	okRec := httptest.NewRecorder()
+	router.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("refresh with valid CSRF expected 200, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	var rotatedCookie *http.Cookie
+	for _, c := range okRec.Result().Cookies() {
+		if c.Name == "hg_refresh_token" {
+			rotatedCookie = c
+		}
+	}
+	if rotatedCookie == nil || rotatedCookie.Value == refreshCookie.Value {
+		t.Fatalf("expected rotated refresh cookie on refresh")
+	}
+
+	// 5. Sign out with cookie + CSRF returns 204 and clears cookies.
+	outReq := httptest.NewRequest(http.MethodPost, "/v1/auth/signout", nil)
+	outReq.AddCookie(rotatedCookie)
+	outReq.AddCookie(csrfCookie)
+	outReq.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	outRec := httptest.NewRecorder()
+	router.ServeHTTP(outRec, outReq)
+	if outRec.Code != http.StatusNoContent {
+		t.Fatalf("signout with cookie expected 204, got %d: %s", outRec.Code, outRec.Body.String())
+	}
+	var cleared bool
+	for _, c := range outRec.Result().Cookies() {
+		if c.Name == "hg_refresh_token" && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("expected hg_refresh_token cookie to be cleared on signout")
+	}
+}
+
+func TestFullAuthHTTPEndpoints(t *testing.T) {
+	router := newTestRouter(t, true, 0)
+
+	// 1. Enabled social providers
+	provRec := httptest.NewRecorder()
+	router.ServeHTTP(provRec, httptest.NewRequest(http.MethodGet, "/v1/auth/providers", nil))
+	if provRec.Code != http.StatusOK || !strings.Contains(provRec.Body.String(), "google") || !strings.Contains(provRec.Body.String(), "github") {
+		t.Fatalf("GET /v1/auth/providers failed: %d %s", provRec.Code, provRec.Body.String())
+	}
+
+	// 2. Forgot password returns 202 with identical body for unknown and known emails
+	f1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/auth/password/forgot", strings.NewReader(`{"email":"missing@example.com"}`))
+	req1.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(f1, req1)
+
+	f2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/auth/password/forgot", strings.NewReader(`{"email":"demo@example.com"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(f2, req2)
+
+	if f1.Code != http.StatusAccepted || f2.Code != http.StatusAccepted || f1.Body.String() != f2.Body.String() {
+		t.Fatalf("forgot password must return identical 202 responses: (%d %s) vs (%d %s)", f1.Code, f1.Body.String(), f2.Code, f2.Body.String())
+	}
+
+	// 3. Social OAuth start -> callback with state cookie
+	startReq := httptest.NewRequest(http.MethodGet, "/v1/auth/oauth/google/start", nil)
+	startReq.Host = "127.0.0.1:8081"
+	startRec := httptest.NewRecorder()
+	router.ServeHTTP(startRec, startReq)
+	if startRec.Code != http.StatusFound {
+		t.Fatalf("oauth start expected 302, got %d: %s", startRec.Code, startRec.Body.String())
+	}
+	loc := startRec.Header().Get("Location")
+	cbReq := httptest.NewRequest(http.MethodGet, loc, nil)
+	cbReq.Host = "127.0.0.1:8081"
+	cbReq.Header.Set("Accept", "application/json")
+	for _, c := range startRec.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
+	cbRec := httptest.NewRecorder()
+	router.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusOK {
+		t.Fatalf("oauth callback expected 200, got %d: %s", cbRec.Code, cbRec.Body.String())
+	}
+
+	var cbBody struct {
+		Data struct {
+			Tokens struct {
+				AccessToken string `json:"access_token"`
+			} `json:"tokens"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(cbRec.Body.Bytes(), &cbBody); err != nil || cbBody.Data.Tokens.AccessToken == "" {
+		t.Fatalf("expected access token from oauth callback: %s", cbRec.Body.String())
+	}
+
+	// 4. List active sessions for the signed-in user
+	sessReq := httptest.NewRequest(http.MethodGet, "/v1/auth/sessions", nil)
+	sessReq.Header.Set("Authorization", "Bearer "+cbBody.Data.Tokens.AccessToken)
+	sessRec := httptest.NewRecorder()
+	router.ServeHTTP(sessRec, sessReq)
+	if sessRec.Code != http.StatusOK || !strings.Contains(sessRec.Body.String(), `"current":true`) {
+		t.Fatalf("GET /v1/auth/sessions failed: %d %s", sessRec.Code, sessRec.Body.String())
 	}
 }

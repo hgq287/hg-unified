@@ -1,7 +1,12 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { useAuthStore } from "@/features/auth/auth.store";
 import SignInView from "@/features/auth/SignInView.vue";
+import ForgotPasswordView from "@/features/auth/ForgotPasswordView.vue";
+import OAuthCallbackView from "@/features/auth/OAuthCallbackView.vue";
+import ResetPasswordView from "@/features/auth/ResetPasswordView.vue";
+import SecurityView from "@/features/auth/SecurityView.vue";
 import SignUpView from "@/features/auth/SignUpView.vue";
+import VerifyEmailView from "@/features/auth/VerifyEmailView.vue";
 import DashboardView from "@/features/dashboard/DashboardView.vue";
 import PostsView from "@/features/posts/PostsView.vue";
 import ProfileView from "@/features/users/ProfileView.vue";
@@ -13,6 +18,21 @@ export const router = createRouter({
   routes: [
     { path: "/signin", name: "signin", component: SignInView, meta: { guestOnly: true } },
     { path: "/signup", name: "signup", component: SignUpView, meta: { guestOnly: true } },
+    {
+      path: "/forgot-password",
+      name: "forgot-password",
+      component: ForgotPasswordView,
+      meta: { guestOnly: true },
+    },
+    {
+      path: "/reset-password",
+      name: "reset-password",
+      component: ResetPasswordView,
+      meta: { guestOnly: true },
+    },
+    { path: "/verify-email", name: "verify-email", component: VerifyEmailView },
+    { path: "/auth/callback", name: "oauth-callback", component: OAuthCallbackView },
+    { path: "/security", name: "security", component: SecurityView, meta: { requiresAuth: true } },
     { path: "/", name: "dashboard", component: DashboardView, meta: { requiresAuth: true } },
     { path: "/posts", name: "posts", component: PostsView, meta: { requiresAuth: true } },
     { path: "/profile", name: "profile", component: ProfileView, meta: { requiresAuth: true } },
