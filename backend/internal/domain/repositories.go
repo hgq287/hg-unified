@@ -13,6 +13,8 @@ type UserRepository interface {
 	List(ctx context.Context, filter UserFilter) ([]User, int, error)
 	Update(ctx context.Context, user User) (User, error)
 	UpdateRole(ctx context.Context, id, role string, updatedAt time.Time) (User, error)
+	UpdatePassword(ctx context.Context, id, passwordHash string, updatedAt time.Time) error
+	MarkEmailVerified(ctx context.Context, id string, verifiedAt time.Time) (User, error)
 }
 
 // PostRepository manages post storage.
@@ -57,5 +59,23 @@ type RefreshTokenRepository interface {
 	FindByHash(ctx context.Context, tokenHash string) (RefreshToken, error)
 	RevokeByHash(ctx context.Context, tokenHash string) error
 	RevokeAllForUser(ctx context.Context, userID string) error
+	ListActiveSessionsForUser(ctx context.Context, userID string, now time.Time) ([]RefreshToken, error)
+	RevokeFamilyForUser(ctx context.Context, userID, familyID string) error
+	RevokeOtherFamiliesForUser(ctx context.Context, userID, keepFamilyID string) error
 	DeleteExpired(ctx context.Context, now time.Time) (int64, error)
+}
+
+// AuthTokenRepository manages single-use password reset and email verification tokens.
+type AuthTokenRepository interface {
+	Save(ctx context.Context, token AuthToken) error
+	ConsumeByHash(ctx context.Context, tokenHash string, purpose AuthTokenPurpose, now time.Time) (AuthToken, error)
+	InvalidateForUser(ctx context.Context, userID string, purpose AuthTokenPurpose, now time.Time) error
+	DeleteExpired(ctx context.Context, now time.Time) (int64, error)
+}
+
+// UserIdentityRepository links OAuth provider identities to local users.
+type UserIdentityRepository interface {
+	FindByProvider(ctx context.Context, provider, providerUserID string) (UserIdentity, error)
+	Save(ctx context.Context, identity UserIdentity) error
+	ListByUser(ctx context.Context, userID string) ([]UserIdentity, error)
 }

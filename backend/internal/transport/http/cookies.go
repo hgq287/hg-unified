@@ -1,7 +1,9 @@
 package httptransport
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -145,4 +147,79 @@ func (h *handlers) decodeOptionalRefreshToken(r *http.Request) (token string, us
 		return "", true, csrfErr
 	}
 	return strings.TrimSpace(cookie.Value), true, nil
+}
+
+const (
+	oauthStateCookieName = "hg_oauth_state"
+	oauthCookiePath      = "/v1/auth/oauth"
+)
+
+type oauthStatePayload struct {
+	Provider     string `json:"p"`
+	State        string `json:"s"`
+	CodeVerifier string `json:"v"`
+	ExpiresAt    int64  `json:"e"`
+}
+
+func signOAuthState(secret []byte, raw []byte) string {
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write(raw)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (h *handlers) setOAuthStateCookie(w http.ResponseWriter, r *http.Request, provider, state, verifier string) {
+	payload, _ := json.Marshal(oauthStatePayload{
+		Provider:     provider,
+		State:        state,
+		CodeVerifier: verifier,
+		ExpiresAt:    time.Now().UTC().Add(10 * time.Minute).Unix(),
+	})
+	encoded := base64.RawURLEncoding.EncodeToString(payload)
+	sig := signOAuthState(h.oauthCookieSecret, payload)
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthStateCookieName,
+		Value:    encoded + "." + sig,
+		Path:     oauthCookiePath,
+		MaxAge:   600,
+		HttpOnly: true,
+		Secure:   h.isSecureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (h *handlers) readAndClearOAuthStateCookie(w http.ResponseWriter, r *http.Request) (oauthStatePayload, error) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthStateCookieName,
+		Value:    "",
+		Path:     oauthCookiePath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   h.isSecureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	cookie, err := r.Cookie(oauthStateCookieName)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		return oauthStatePayload{}, apperr.BadRequest("Missing OAuth state cookie.")
+	}
+	parts := strings.Split(cookie.Value, ".")
+	if len(parts) != 2 {
+		return oauthStatePayload{}, apperr.BadRequest("Invalid OAuth state cookie.")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return oauthStatePayload{}, apperr.BadRequest("Invalid OAuth state cookie.")
+	}
+	expectedSig := signOAuthState(h.oauthCookieSecret, raw)
+	if subtle.ConstantTimeCompare([]byte(expectedSig), []byte(parts[1])) != 1 {
+		return oauthStatePayload{}, apperr.BadRequest("Invalid OAuth state signature.")
+	}
+	var p oauthStatePayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return oauthStatePayload{}, apperr.BadRequest("Invalid OAuth state payload.")
+	}
+	if time.Now().UTC().Unix() > p.ExpiresAt {
+		return oauthStatePayload{}, apperr.BadRequest("OAuth sign-in session has expired.")
+	}
+	return p, nil
 }

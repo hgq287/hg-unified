@@ -6,7 +6,8 @@
     "signOut": "Đăng xuất",
     "darkMode": "Chế độ tối",
     "lightMode": "Chế độ sáng",
-    "language": "Ngôn ngữ"
+    "language": "Ngôn ngữ",
+    "security": "Bảo mật"
   },
   "auth": {
     "signInTitle": "Đăng nhập",
@@ -25,7 +26,28 @@
     "signedInToast": "Đăng nhập thành công.",
     "signedUpToast": "Tạo tài khoản thành công. Chào mừng bạn!",
     "signedOutToast": "Đã đăng xuất.",
-    "unreachableError": "Không thể kết nối đến máy chủ backend."
+    "unreachableError": "Không thể kết nối đến máy chủ backend.",
+    "forgotPasswordLink": "Quên mật khẩu?",
+    "forgotTitle": "Quên mật khẩu",
+    "forgotSubtitle": "Nhập email của bạn để nhận liên kết đặt lại mật khẩu dùng một lần.",
+    "sendResetLink": "Gửi liên kết đặt lại",
+    "backToSignIn": "Quay lại đăng nhập",
+    "resetTitle": "Đặt lại mật khẩu",
+    "resetSubtitle": "Chọn mật khẩu mới cho tài khoản của bạn.",
+    "resetToken": "Mã đặt lại",
+    "newPassword": "Mật khẩu mới",
+    "resetButton": "Đặt lại mật khẩu",
+    "tokenRequired": "Vui lòng nhập mã xác nhận.",
+    "verifyTitle": "Xác minh email",
+    "verifySubtitle": "Xác nhận địa chỉ email bằng liên kết hoặc mã đã gửi cho bạn.",
+    "verifyToken": "Mã xác minh",
+    "verifyButton": "Xác minh email",
+    "verifySuccess": "Địa chỉ email của bạn đã được xác minh.",
+    "continueWithGoogle": "Tiếp tục với Google",
+    "continueWithGitHub": "Tiếp tục với GitHub",
+    "oauthCompleting": "Đang hoàn tất đăng nhập...",
+    "oauthFailedTitle": "Đăng nhập thất bại",
+    "oauthFailedMessage": "Không thể hoàn tất đăng nhập mạng xã hội. Vui lòng thử lại."
   },
   "dashboard": {
     "welcome": "Chào mừng trở lại, {name}",
@@ -61,5 +83,23 @@
     "description": "Trang bạn đang tìm không tồn tại hoặc đã được chuyển đi.",
     "backHome": "Về trang tổng quan",
     "backSignIn": "Đi tới trang đăng nhập"
+  },
+  "security": {
+    "title": "Bảo mật",
+    "subtitle": "Quản lý trạng thái xác minh email và các phiên đăng nhập đang hoạt động.",
+    "emailStatus": "Xác minh email",
+    "verified": "Đã xác minh",
+    "unverified": "Chưa xác minh",
+    "resendVerification": "Gửi lại email xác minh",
+    "sessionsTitle": "Phiên đang hoạt động",
+    "sessionsSubtitle": "Các thiết bị hiện đang đăng nhập vào tài khoản của bạn.",
+    "revokeOthers": "Đăng xuất các thiết bị khác",
+    "currentSession": "Hiện tại",
+    "unknownDevice": "Thiết bị không xác định",
+    "lastUsed": "Hoạt động gần nhất",
+    "noSessionsTitle": "Không có phiên nào",
+    "noSessionsDesc": "Đăng nhập để bắt đầu phiên mới.",
+    "sessionRevoked": "Đã đăng xuất phiên.",
+    "othersRevoked": "Đã đăng xuất tất cả thiết bị khác."
   }
 }

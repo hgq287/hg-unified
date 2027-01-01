@@ -19,7 +19,8 @@ type User struct {
 	Email        string    `json:"email"`
 	Name         string    `json:"name"`
 	Role         string    `json:"role"`
-	PasswordHash string    `json:"-"`
+	PasswordHash    string     `json:"-"`
+	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -126,13 +127,57 @@ type AuthCode struct {
 
 // RefreshToken represents a stored refresh token hash that can be rotated or revoked.
 type RefreshToken struct {
+	ID         string
+	FamilyID   string
+	TokenHash  string
+	UserID     string
+	ClientID   string
+	UserAgent  string
+	IPAddress  string
+	LastUsedAt time.Time
+	ExpiresAt  time.Time
+	RevokedAt  *time.Time
+	CreatedAt  time.Time
+}
+
+// Session represents one active sign-in session (a refresh token family) for a user.
+type Session struct {
+	ID         string    `json:"id"`
+	UserAgent  string    `json:"user_agent"`
+	IPAddress  string    `json:"ip_address"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Current    bool      `json:"current"`
+}
+
+// AuthTokenPurpose identifies the purpose of a single-use hashed auth token.
+type AuthTokenPurpose string
+
+const (
+	AuthTokenPurposePasswordReset AuthTokenPurpose = "password_reset"
+	AuthTokenPurposeEmailVerify   AuthTokenPurpose = "email_verify"
+)
+
+// AuthToken stores a single-use hashed token for password reset or email verification.
+type AuthToken struct {
 	ID        string
 	TokenHash string
 	UserID    string
-	ClientID  string
+	Purpose   AuthTokenPurpose
 	ExpiresAt time.Time
-	RevokedAt *time.Time
+	UsedAt    *time.Time
 	CreatedAt time.Time
+}
+
+// UserIdentity links an external OAuth provider account (such as Google or GitHub) to a local user.
+type UserIdentity struct {
+	ID             string
+	UserID         string
+	Provider       string
+	ProviderUserID string
+	Email          string
+	CreatedAt      time.Time
 }
 
 // TokenPair is returned after signing in, signing up, or refreshing tokens.

@@ -94,11 +94,22 @@ func main() {
 	tokenRepo := pgrepo.NewRefreshTokenRepository(pool)
 	auditRepo := pgrepo.NewAuditLogRepository(pool)
 	jobRepo := pgrepo.NewJobRepository(pool)
+	authTokenRepo := pgrepo.NewAuthTokenRepository(pool)
+	identityRepo := pgrepo.NewUserIdentityRepository(pool)
 
 	auditSvc := audituc.NewService(auditRepo, log)
 	authSvc := authuc.NewService(userRepo, tokenRepo, oauthRepo, jwtManager, cfg.RefreshTokenTTL).
 		WithAudit(auditSvc).
-		WithJobs(jobRepo)
+		WithJobs(jobRepo).
+		WithAuthTokens(authTokenRepo).
+		WithIdentities(identityRepo).
+		WithRequireEmailVerification(cfg.RequireEmailVerification)
+	if cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "" {
+		authSvc.WithSocialProvider(authuc.NewGoogleProvider(cfg.GoogleClientID, cfg.GoogleClientSecret))
+	}
+	if cfg.GitHubClientID != "" && cfg.GitHubClientSecret != "" {
+		authSvc.WithSocialProvider(authuc.NewGitHubProvider(cfg.GitHubClientID, cfg.GitHubClientSecret))
+	}
 	userSvc := useruc.NewService(userRepo).WithAudit(auditSvc)
 	postSvc := postuc.NewService(postRepo).WithAudit(auditSvc).WithCache(cacheStore)
 	// +gen:feature-api-wiring
@@ -116,7 +127,10 @@ func main() {
 		ReadyCheck:         func(c context.Context) error { return pool.Ping(c) },
 		AllowedOrigins:     cfg.CORSAllowedOrigins,
 		TrustedProxies:     cfg.TrustedProxies,
-		RateLimitPerMinute: cfg.RateLimitPerMinute,
+		RateLimitPerMinute:     cfg.RateLimitPerMinute,
+		AuthRateLimitPerMinute: cfg.AuthRateLimitPerMinute,
+		AppWebURL:              cfg.AppWebURL,
+		AppAPIURL:              cfg.AppAPIURL,
 		MockMode:           false,
 		OpenAPIPath:        cfg.OpenAPIPath,
 		EnableDocs:         cfg.EnableDocs,

@@ -9,6 +9,7 @@ import (
 
 	"github.com/hgq287/hg-unified/backend/internal/config"
 	"github.com/hgq287/hg-unified/backend/internal/platform/logger"
+	"github.com/hgq287/hg-unified/backend/internal/platform/mailer"
 	"github.com/hgq287/hg-unified/backend/internal/platform/postgres"
 	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	pgrepo "github.com/hgq287/hg-unified/backend/internal/repository/postgres"
@@ -50,7 +51,23 @@ func main() {
 
 	jobRepo := pgrepo.NewJobRepository(pool)
 	tokenRepo := pgrepo.NewRefreshTokenRepository(pool)
+	authTokenRepo := pgrepo.NewAuthTokenRepository(pool)
 	oauthRepo := pgrepo.NewOAuthRepository(pool)
+
+	var mailSender mailer.Mailer
+	if cfg.SMTPHost != "" {
+		mailSender = mailer.NewSMTPMailer(mailer.SMTPConfig{
+			Host:     cfg.SMTPHost,
+			Port:     cfg.SMTPPort,
+			Username: cfg.SMTPUsername,
+			Password: cfg.SMTPPassword,
+			From:     cfg.SMTPFrom,
+		})
+		log.Info("worker using SMTP mailer", "host", cfg.SMTPHost, "port", cfg.SMTPPort)
+	} else {
+		mailSender = mailer.NewLogMailer(log)
+		log.Info("worker using log mailer (set SMTP_HOST to send real emails)")
+	}
 
 	runner := worker.NewRunner(jobRepo, worker.Options{
 		Concurrency:     cfg.WorkerConcurrency,
@@ -60,7 +77,14 @@ func main() {
 		Logger:          log,
 		Metrics:         metrics,
 	})
-	worker.RegisterDefaultHandlers(runner, log, tokenRepo, oauthRepo)
+	worker.RegisterDefaultHandlers(runner, worker.HandlerDeps{
+		Logger:     log,
+		Mailer:     mailSender,
+		WebURL:     cfg.AppWebURL,
+		Tokens:     tokenRepo,
+		AuthTokens: authTokenRepo,
+		OAuth:      oauthRepo,
+	})
 
 	log.Info("background worker started",
 		"concurrency", cfg.WorkerConcurrency,

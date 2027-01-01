@@ -63,6 +63,16 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
+  async function completeOAuthCallback(): Promise<boolean> {
+    const refreshed = await apiClient.refreshSession();
+    if (refreshed) {
+      user.value = refreshed.user;
+      initialized.value = true;
+      return true;
+    }
+    return false;
+  }
+
   function setUser(updated: User): void {
     user.value = updated;
   }
@@ -76,6 +86,7 @@ export const useAuthStore = defineStore("auth", () => {
     signIn,
     signUp,
     signOut,
+    completeOAuthCallback,
     setUser,
   };
 });

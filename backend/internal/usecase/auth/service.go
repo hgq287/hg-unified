@@ -4,19 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
+	"github.com/hgq287/hg-unified/backend/internal/platform/reqmeta"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	"github.com/hgq287/hg-unified/backend/internal/platform/validation"
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 )
 
-// JobKindEmailWelcome is the background job kind queued after a user signs up.
-const JobKindEmailWelcome = "email.welcome"
+const (
+	JobKindEmailWelcome       = "email.welcome"
+	JobKindEmailPasswordReset = "email.password_reset"
+	JobKindEmailVerify        = "email.verify"
+
+	passwordResetTTL = 30 * time.Minute
+	emailVerifyTTL   = 24 * time.Hour
+)
 
 // SignUpInput holds fields for creating an account.
 type SignUpInput struct {
@@ -60,15 +68,19 @@ type OAuthTokenInput struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-// Service handles authentication and OAuth2 business rules.
+// Service handles authentication, password reset, email verification, social sign-in, and session management.
 type Service struct {
-	users      domain.UserRepository
-	tokens     domain.RefreshTokenRepository
-	oauth      domain.OAuthRepository
-	jwt        *security.JWTManager
-	refreshTTL time.Duration
-	audit      *audituc.Service
-	jobs       domain.JobRepository
+	users                    domain.UserRepository
+	tokens                   domain.RefreshTokenRepository
+	oauth                    domain.OAuthRepository
+	jwt                      *security.JWTManager
+	refreshTTL               time.Duration
+	audit                    *audituc.Service
+	jobs                     domain.JobRepository
+	authTokens               domain.AuthTokenRepository
+	identities               domain.UserIdentityRepository
+	socialProviders          map[string]SocialProvider
+	requireEmailVerification bool
 }
 
 // NewService creates a new auth use case service.
@@ -80,11 +92,12 @@ func NewService(
 	refreshTTL time.Duration,
 ) *Service {
 	return &Service{
-		users:      users,
-		tokens:     tokens,
-		oauth:      oauth,
-		jwt:        jwt,
-		refreshTTL: refreshTTL,
+		users:           users,
+		tokens:          tokens,
+		oauth:           oauth,
+		jwt:             jwt,
+		refreshTTL:      refreshTTL,
+		socialProviders: make(map[string]SocialProvider),
 	}
 }
 
@@ -94,13 +107,49 @@ func (s *Service) WithAudit(audit *audituc.Service) *Service {
 	return s
 }
 
-// WithJobs attaches an optional background job repository for welcome emails.
+// WithJobs attaches an optional background job repository for outbound emails.
 func (s *Service) WithJobs(jobs domain.JobRepository) *Service {
 	s.jobs = jobs
 	return s
 }
 
-// SignUp registers a new user and issues a fresh access + refresh token pair.
+// WithAuthTokens attaches the single-use token store for password reset and email verification.
+func (s *Service) WithAuthTokens(repo domain.AuthTokenRepository) *Service {
+	s.authTokens = repo
+	return s
+}
+
+// WithIdentities attaches the social identity repository.
+func (s *Service) WithIdentities(repo domain.UserIdentityRepository) *Service {
+	s.identities = repo
+	return s
+}
+
+// WithRequireEmailVerification blocks password sign-in until the user verifies their email address.
+func (s *Service) WithRequireEmailVerification(required bool) *Service {
+	s.requireEmailVerification = required
+	return s
+}
+
+// WithSocialProvider enables a social OAuth provider (such as Google or GitHub).
+func (s *Service) WithSocialProvider(p SocialProvider) *Service {
+	if p != nil && strings.TrimSpace(p.Name()) != "" {
+		s.socialProviders[strings.ToLower(strings.TrimSpace(p.Name()))] = p
+	}
+	return s
+}
+
+// EnabledProviders returns the sorted list of enabled social provider names.
+func (s *Service) EnabledProviders() []string {
+	out := make([]string, 0, len(s.socialProviders))
+	for name := range s.socialProviders {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SignUp registers a new user, queues welcome and verification emails, and issues tokens.
 func (s *Service) SignUp(ctx context.Context, in SignUpInput) (domain.AuthResult, error) {
 	details := map[string]string{}
 	email := validation.NormalizeEmail(in.Email)
@@ -140,7 +189,7 @@ func (s *Service) SignUp(ctx context.Context, in SignUpInput) (domain.AuthResult
 		return domain.AuthResult{}, err
 	}
 
-	pair, err := s.issueTokens(ctx, created, "")
+	pair, err := s.issueTokens(ctx, created, "", "")
 	if err != nil {
 		return domain.AuthResult{}, err
 	}
@@ -150,23 +199,13 @@ func (s *Service) SignUp(ctx context.Context, in SignUpInput) (domain.AuthResult
 		"role":  created.Role,
 	})
 
-	if s.jobs != nil {
-		payload, _ := json.Marshal(map[string]string{
-			"user_id": created.ID,
-			"email":   created.Email,
-			"name":    created.Name,
-		})
-		_, _ = s.jobs.Enqueue(ctx, domain.Job{
-			ID:          uuid.NewString(),
-			Kind:        JobKindEmailWelcome,
-			Payload:     payload,
-			Status:      domain.JobStatusPending,
-			MaxAttempts: 5,
-			RunAt:       now,
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		})
-	}
+	s.enqueueEmailJob(ctx, JobKindEmailWelcome, map[string]string{
+		"user_id": created.ID,
+		"email":   created.Email,
+		"name":    created.Name,
+	})
+
+	_ = s.issueEmailVerificationToken(ctx, created)
 
 	return domain.AuthResult{User: created, Tokens: pair}, nil
 }
@@ -197,7 +236,11 @@ func (s *Service) SignIn(ctx context.Context, in SignInInput) (domain.AuthResult
 		return domain.AuthResult{}, apperr.Unauthorized("Wrong email or password.")
 	}
 
-	pair, err := s.issueTokens(ctx, user, "")
+	if s.requireEmailVerification && user.EmailVerifiedAt == nil {
+		return domain.AuthResult{}, apperr.Forbidden("Please verify your email address before signing in.")
+	}
+
+	pair, err := s.issueTokens(ctx, user, "", "")
 	if err != nil {
 		return domain.AuthResult{}, err
 	}
@@ -209,7 +252,7 @@ func (s *Service) SignIn(ctx context.Context, in SignInInput) (domain.AuthResult
 	return domain.AuthResult{User: user, Tokens: pair}, nil
 }
 
-// Refresh rotates a valid refresh token and issues a new token pair.
+// Refresh rotates a valid refresh token while preserving its session family.
 func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (domain.AuthResult, error) {
 	raw := strings.TrimSpace(rawRefreshToken)
 	if raw == "" {
@@ -243,7 +286,11 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (domain.A
 		return domain.AuthResult{}, apperr.Unauthorized("Account not found.")
 	}
 
-	pair, err := s.issueTokens(ctx, user, stored.ClientID)
+	familyID := stored.FamilyID
+	if familyID == "" {
+		familyID = stored.ID
+	}
+	pair, err := s.issueTokens(ctx, user, stored.ClientID, familyID)
 	if err != nil {
 		return domain.AuthResult{}, err
 	}
@@ -265,7 +312,6 @@ func (s *Service) SignOut(ctx context.Context, rawRefreshToken string) error {
 	}
 
 	if err := s.tokens.RevokeByHash(ctx, hash); err != nil {
-		// Treat missing tokens as already signed out.
 		if appErr, ok := apperr.As(err); ok && appErr.Kind == apperr.KindNotFound {
 			return nil
 		}
@@ -273,6 +319,305 @@ func (s *Service) SignOut(ctx context.Context, rawRefreshToken string) error {
 	}
 
 	s.audit.Record(ctx, actorID, "auth.signout", "user", actorID, nil)
+	return nil
+}
+
+// RequestPasswordReset creates a single-use 30-minute reset token and queues an email.
+// It always returns nil for unknown emails to prevent account enumeration.
+func (s *Service) RequestPasswordReset(ctx context.Context, email string) error {
+	normalized := validation.NormalizeEmail(email)
+	if !validation.IsValidEmail(normalized) || s.authTokens == nil {
+		return nil
+	}
+
+	user, err := s.users.FindByEmail(ctx, normalized)
+	if err != nil {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	_ = s.authTokens.InvalidateForUser(ctx, user.ID, domain.AuthTokenPurposePasswordReset, now)
+
+	rawToken, err := security.GenerateRandomToken(32)
+	if err != nil {
+		return apperr.Internal("Could not create password reset token.", err)
+	}
+	if err := s.authTokens.Save(ctx, domain.AuthToken{
+		ID:        uuid.NewString(),
+		TokenHash: security.SHA256Hex(rawToken),
+		UserID:    user.ID,
+		Purpose:   domain.AuthTokenPurposePasswordReset,
+		ExpiresAt: now.Add(passwordResetTTL),
+		CreatedAt: now,
+	}); err != nil {
+		return err
+	}
+
+	s.enqueueEmailJob(ctx, JobKindEmailPasswordReset, map[string]string{
+		"user_id": user.ID,
+		"email":   user.Email,
+		"name":    user.Name,
+		"token":   rawToken,
+	})
+
+	s.audit.Record(ctx, user.ID, "auth.password_reset_requested", "user", user.ID, map[string]any{
+		"email": user.Email,
+	})
+	return nil
+}
+
+// ResetPassword consumes a single-use reset token, updates the password, and revokes all sessions.
+func (s *Service) ResetPassword(ctx context.Context, rawToken, newPassword string) error {
+	details := map[string]string{}
+	if strings.TrimSpace(rawToken) == "" {
+		details["token"] = "Reset token is required."
+	}
+	if len(newPassword) < 8 {
+		details["password"] = "Password must be at least 8 characters long."
+	}
+	if len(details) > 0 {
+		return apperr.Validation("Please check the highlighted fields.", details)
+	}
+	if s.authTokens == nil {
+		return apperr.Internal("Password reset is not configured.", nil)
+	}
+
+	now := time.Now().UTC()
+	tok, err := s.authTokens.ConsumeByHash(ctx, security.SHA256Hex(strings.TrimSpace(rawToken)), domain.AuthTokenPurposePasswordReset, now)
+	if err != nil {
+		return err
+	}
+
+	hash, err := security.HashPassword(newPassword)
+	if err != nil {
+		return apperr.Internal("Could not update password.", err)
+	}
+	if err := s.users.UpdatePassword(ctx, tok.UserID, hash, now); err != nil {
+		return err
+	}
+	if err := s.tokens.RevokeAllForUser(ctx, tok.UserID); err != nil {
+		return err
+	}
+
+	s.audit.Record(ctx, tok.UserID, "auth.password_reset_completed", "user", tok.UserID, nil)
+	return nil
+}
+
+// VerifyEmail consumes a single-use verification token and marks the user's email as verified.
+func (s *Service) VerifyEmail(ctx context.Context, rawToken string) (domain.User, error) {
+	if strings.TrimSpace(rawToken) == "" {
+		return domain.User{}, apperr.Validation("Please check the highlighted fields.", map[string]string{
+			"token": "Verification token is required.",
+		})
+	}
+	if s.authTokens == nil {
+		return domain.User{}, apperr.Internal("Email verification is not configured.", nil)
+	}
+
+	now := time.Now().UTC()
+	tok, err := s.authTokens.ConsumeByHash(ctx, security.SHA256Hex(strings.TrimSpace(rawToken)), domain.AuthTokenPurposeEmailVerify, now)
+	if err != nil {
+		return domain.User{}, err
+	}
+
+	user, err := s.users.MarkEmailVerified(ctx, tok.UserID, now)
+	if err != nil {
+		return domain.User{}, err
+	}
+
+	s.audit.Record(ctx, user.ID, "auth.email_verified", "user", user.ID, map[string]any{
+		"email": user.Email,
+	})
+	return user, nil
+}
+
+// ResendVerificationEmail issues a fresh email verification token for an unverified signed-in user.
+func (s *Service) ResendVerificationEmail(ctx context.Context, userID string) error {
+	user, err := s.users.FindByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if user.EmailVerifiedAt != nil {
+		return nil
+	}
+	if err := s.issueEmailVerificationToken(ctx, user); err != nil {
+		return err
+	}
+	s.audit.Record(ctx, user.ID, "auth.email_verification_resent", "user", user.ID, map[string]any{
+		"email": user.Email,
+	})
+	return nil
+}
+
+// StartSocialAuth generates state and PKCE verifier and returns the provider authorization URL.
+func (s *Service) StartSocialAuth(providerName, redirectURI string) (authURL, state, codeVerifier string, err error) {
+	p, ok := s.socialProviders[strings.ToLower(strings.TrimSpace(providerName))]
+	if !ok {
+		return "", "", "", apperr.NotFound("Social sign-in provider is not enabled.")
+	}
+	state, err = security.GenerateRandomToken(24)
+	if err != nil {
+		return "", "", "", apperr.Internal("Could not generate OAuth state.", err)
+	}
+	codeVerifier, err = security.GenerateRandomToken(32)
+	if err != nil {
+		return "", "", "", apperr.Internal("Could not generate PKCE verifier.", err)
+	}
+	challenge := PKCEChallenge(codeVerifier)
+	return p.AuthURL(state, challenge, redirectURI), state, codeVerifier, nil
+}
+
+// CompleteSocialAuth exchanges the OAuth callback code, links or creates the user, and issues tokens.
+func (s *Service) CompleteSocialAuth(ctx context.Context, providerName, code, codeVerifier, redirectURI string) (domain.AuthResult, error) {
+	name := strings.ToLower(strings.TrimSpace(providerName))
+	p, ok := s.socialProviders[name]
+	if !ok {
+		return domain.AuthResult{}, apperr.NotFound("Social sign-in provider is not enabled.")
+	}
+	if strings.TrimSpace(code) == "" {
+		return domain.AuthResult{}, apperr.BadRequest("Authorization code is required.")
+	}
+
+	profile, err := p.Exchange(ctx, code, codeVerifier, redirectURI)
+	if err != nil {
+		return domain.AuthResult{}, apperr.Unauthorized("Could not complete social sign-in.")
+	}
+	if strings.TrimSpace(profile.ProviderUserID) == "" {
+		return domain.AuthResult{}, apperr.Unauthorized("Provider did not return a user ID.")
+	}
+
+	now := time.Now().UTC()
+	var user domain.User
+	var found bool
+
+	if s.identities != nil {
+		if ident, findErr := s.identities.FindByProvider(ctx, name, profile.ProviderUserID); findErr == nil {
+			u, uErr := s.users.FindByID(ctx, ident.UserID)
+			if uErr == nil {
+				user = u
+				found = true
+			}
+		}
+	}
+
+	email := validation.NormalizeEmail(profile.Email)
+	if !found && profile.EmailVerified && validation.IsValidEmail(email) {
+		if existing, findErr := s.users.FindByEmail(ctx, email); findErr == nil {
+			user = existing
+			found = true
+			if user.EmailVerifiedAt == nil {
+				if verified, vErr := s.users.MarkEmailVerified(ctx, user.ID, now); vErr == nil {
+					user = verified
+				}
+			}
+		}
+	}
+
+	if !found {
+		if !validation.IsValidEmail(email) {
+			return domain.AuthResult{}, apperr.BadRequest("Social provider account does not have a valid email address.")
+		}
+		displayName := strings.TrimSpace(profile.Name)
+		if len(displayName) < 2 {
+			displayName = strings.Split(email, "@")[0]
+		}
+		randomSecret, err := security.GenerateRandomToken(32)
+		if err != nil {
+			return domain.AuthResult{}, apperr.Internal("Could not create social account.", err)
+		}
+		pwHash, err := security.HashPassword(randomSecret)
+		if err != nil {
+			return domain.AuthResult{}, apperr.Internal("Could not create social account.", err)
+		}
+		var verifiedAt *time.Time
+		if profile.EmailVerified {
+			t := now
+			verifiedAt = &t
+		}
+		created, err := s.users.Create(ctx, domain.User{
+			ID:              uuid.NewString(),
+			Email:           email,
+			Name:            displayName,
+			Role:            domain.RoleMember,
+			PasswordHash:    pwHash,
+			EmailVerifiedAt: verifiedAt,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		})
+		if err != nil {
+			return domain.AuthResult{}, err
+		}
+		user = created
+	}
+
+	if s.identities != nil {
+		_ = s.identities.Save(ctx, domain.UserIdentity{
+			ID:             uuid.NewString(),
+			UserID:         user.ID,
+			Provider:       name,
+			ProviderUserID: profile.ProviderUserID,
+			Email:          email,
+			CreatedAt:      now,
+		})
+	}
+
+	pair, err := s.issueTokens(ctx, user, "oauth:"+name, "")
+	if err != nil {
+		return domain.AuthResult{}, err
+	}
+
+	s.audit.Record(ctx, user.ID, "auth.oauth_signin", "user", user.ID, map[string]any{
+		"provider": name,
+		"email":    user.Email,
+	})
+	return domain.AuthResult{User: user, Tokens: pair}, nil
+}
+
+// ListSessions returns active sessions for the signed-in user, marking the current one.
+func (s *Service) ListSessions(ctx context.Context, userID, currentSessionID string) ([]domain.Session, error) {
+	rows, err := s.tokens.ListActiveSessionsForUser(ctx, userID, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]domain.Session, 0, len(rows))
+	for _, r := range rows {
+		fid := r.FamilyID
+		if fid == "" {
+			fid = r.ID
+		}
+		sessions = append(sessions, domain.Session{
+			ID:         fid,
+			UserAgent:  r.UserAgent,
+			IPAddress:  r.IPAddress,
+			CreatedAt:  r.CreatedAt,
+			LastUsedAt: r.LastUsedAt,
+			ExpiresAt:  r.ExpiresAt,
+			Current:    currentSessionID != "" && fid == currentSessionID,
+		})
+	}
+	return sessions, nil
+}
+
+// RevokeSession signs out a single session belonging to userID.
+func (s *Service) RevokeSession(ctx context.Context, userID, sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return apperr.BadRequest("Session ID is required.")
+	}
+	if err := s.tokens.RevokeFamilyForUser(ctx, userID, strings.TrimSpace(sessionID)); err != nil {
+		return err
+	}
+	s.audit.Record(ctx, userID, "auth.session_revoked", "session", sessionID, nil)
+	return nil
+}
+
+// RevokeOtherSessions signs out all sessions for userID except currentSessionID.
+func (s *Service) RevokeOtherSessions(ctx context.Context, userID, currentSessionID string) error {
+	if err := s.tokens.RevokeOtherFamiliesForUser(ctx, userID, currentSessionID); err != nil {
+		return err
+	}
+	s.audit.Record(ctx, userID, "auth.sessions_revoked_others", "user", userID, map[string]any{
+		"kept_session_id": currentSessionID,
+	})
 	return nil
 }
 
@@ -346,27 +691,28 @@ func (s *Service) OAuthToken(ctx context.Context, in OAuthTokenInput) (domain.To
 		if err != nil || !security.CheckPassword(user.PasswordHash, in.Password) {
 			return domain.TokenPair{}, apperr.Unauthorized("Wrong username or password.")
 		}
-		return s.issueTokens(ctx, user, client.ClientID)
+		return s.issueTokens(ctx, user, client.ClientID, "")
 
 	case "authorization_code":
 		if strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.RedirectURI) == "" {
 			return domain.TokenPair{}, apperr.BadRequest("code and redirect_uri are required.")
 		}
-		consumed, err := s.oauth.ConsumeAuthCode(ctx, security.SHA256Hex(in.Code))
+		codeHash := security.SHA256Hex(in.Code)
+		authCode, err := s.oauth.ConsumeAuthCode(ctx, codeHash)
 		if err != nil {
-			return domain.TokenPair{}, apperr.Unauthorized("Authorization code is invalid or already used.")
+			return domain.TokenPair{}, apperr.BadRequest("Authorization code is invalid or already used.")
 		}
-		if consumed.ClientID != client.ClientID || consumed.RedirectURI != in.RedirectURI {
-			return domain.TokenPair{}, apperr.Unauthorized("Authorization code does not match this client or redirect URI.")
+		if authCode.ClientID != client.ClientID || authCode.RedirectURI != in.RedirectURI {
+			return domain.TokenPair{}, apperr.BadRequest("Authorization code does not match client or redirect_uri.")
 		}
-		if time.Now().UTC().After(consumed.ExpiresAt) {
-			return domain.TokenPair{}, apperr.Unauthorized("Authorization code has expired.")
+		if time.Now().UTC().After(authCode.ExpiresAt) {
+			return domain.TokenPair{}, apperr.BadRequest("Authorization code has expired.")
 		}
-		user, err := s.users.FindByID(ctx, consumed.UserID)
+		user, err := s.users.FindByID(ctx, authCode.UserID)
 		if err != nil {
 			return domain.TokenPair{}, apperr.Unauthorized("Account not found.")
 		}
-		return s.issueTokens(ctx, user, client.ClientID)
+		return s.issueTokens(ctx, user, client.ClientID, "")
 
 	case "refresh_token":
 		res, err := s.Refresh(ctx, in.RefreshToken)
@@ -380,25 +726,81 @@ func (s *Service) OAuthToken(ctx context.Context, in OAuthTokenInput) (domain.To
 	}
 }
 
-func (s *Service) issueTokens(ctx context.Context, user domain.User, clientID string) (domain.TokenPair, error) {
-	accessToken, expiresIn, err := s.jwt.SignAccessToken(user.ID, user.Email, user.Role)
+func (s *Service) issueEmailVerificationToken(ctx context.Context, user domain.User) error {
+	if s.authTokens == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	_ = s.authTokens.InvalidateForUser(ctx, user.ID, domain.AuthTokenPurposeEmailVerify, now)
+
+	rawToken, err := security.GenerateRandomToken(32)
 	if err != nil {
-		return domain.TokenPair{}, apperr.Internal("Could not create access token.", err)
+		return apperr.Internal("Could not create email verification token.", err)
+	}
+	if err := s.authTokens.Save(ctx, domain.AuthToken{
+		ID:        uuid.NewString(),
+		TokenHash: security.SHA256Hex(rawToken),
+		UserID:    user.ID,
+		Purpose:   domain.AuthTokenPurposeEmailVerify,
+		ExpiresAt: now.Add(emailVerifyTTL),
+		CreatedAt: now,
+	}); err != nil {
+		return err
 	}
 
+	s.enqueueEmailJob(ctx, JobKindEmailVerify, map[string]string{
+		"user_id": user.ID,
+		"email":   user.Email,
+		"name":    user.Name,
+		"token":   rawToken,
+	})
+	return nil
+}
+
+func (s *Service) enqueueEmailJob(ctx context.Context, kind string, data map[string]string) {
+	if s.jobs == nil {
+		return
+	}
+	now := time.Now().UTC()
+	payload, _ := json.Marshal(data)
+	_, _ = s.jobs.Enqueue(ctx, domain.Job{
+		ID:          uuid.NewString(),
+		Kind:        kind,
+		Payload:     payload,
+		Status:      domain.JobStatusPending,
+		MaxAttempts: 5,
+		RunAt:       now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+}
+
+func (s *Service) issueTokens(ctx context.Context, user domain.User, clientID, familyID string) (domain.TokenPair, error) {
+	if familyID == "" {
+		familyID = uuid.NewString()
+	}
+	accessToken, expiresIn, err := s.jwt.SignAccessTokenForSession(user.ID, user.Email, user.Role, familyID)
+	if err != nil {
+		return domain.TokenPair{}, apperr.Internal("Could not issue access token.", err)
+	}
 	rawRefresh, err := security.GenerateRandomToken(48)
 	if err != nil {
-		return domain.TokenPair{}, apperr.Internal("Could not create refresh token.", err)
+		return domain.TokenPair{}, apperr.Internal("Could not issue refresh token.", err)
 	}
 
+	meta := reqmeta.FromContext(ctx)
 	now := time.Now().UTC()
 	rt := domain.RefreshToken{
-		ID:        uuid.NewString(),
-		TokenHash: security.SHA256Hex(rawRefresh),
-		UserID:    user.ID,
-		ClientID:  clientID,
-		ExpiresAt: now.Add(s.refreshTTL),
-		CreatedAt: now,
+		ID:         uuid.NewString(),
+		FamilyID:   familyID,
+		TokenHash:  security.SHA256Hex(rawRefresh),
+		UserID:     user.ID,
+		ClientID:   clientID,
+		UserAgent:  meta.UserAgent,
+		IPAddress:  meta.IPAddress,
+		LastUsedAt: now,
+		ExpiresAt:  now.Add(s.refreshTTL),
+		CreatedAt:  now,
 	}
 	if err := s.tokens.Save(ctx, rt); err != nil {
 		return domain.TokenPair{}, err

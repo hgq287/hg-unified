@@ -65,7 +65,11 @@ func main() {
 	auditSvc := audituc.NewService(store.AuditRepo(), log)
 	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtManager, 7*24*time.Hour).
 		WithAudit(auditSvc).
-		WithJobs(store.JobRepo())
+		WithJobs(store.JobRepo()).
+		WithAuthTokens(store.AuthTokenRepo()).
+		WithIdentities(store.IdentityRepo()).
+		WithSocialProvider(authuc.NewMockSocialProvider("google")).
+		WithSocialProvider(authuc.NewMockSocialProvider("github"))
 	userSvc := useruc.NewService(store).WithAudit(auditSvc)
 	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc).WithCache(cacheStore)
 	// +gen:feature-mock-wiring
@@ -85,7 +89,13 @@ func main() {
 		RateLimitPerMinute: 600,
 		MockMode:           true,
 		OpenAPIPath:        openAPIPath,
-		EnableDocs:         enableDocs,
+		EnableDocs:             enableDocs,
+		CookieSecure:           false,
+		RefreshTokenTTL:        7 * 24 * time.Hour,
+		AuthRateLimitPerMinute: 60,
+		AppWebURL:              envOr("APP_WEB_URL", "http://localhost:5173"),
+		AppAPIURL:              envOr("APP_API_URL", "http://127.0.0.1:"+port),
+		MockOutbox:             store.ListJobs,
 	})
 
 	httpServer := &http.Server{

@@ -693,6 +693,174 @@
           ]
         },
         {
+          "name": "List enabled auth providers",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('lists google and github in mock mode', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.data.providers).to.include('google');",
+                  "  pm.expect(body.data.providers).to.include('github');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/v1/auth/providers"
+          },
+          "response": [
+            {
+              "name": "200 Enabled providers",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"data\": {\n    \"providers\": [\n      \"github\",\n      \"google\"\n    ]\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Forgot password",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 202', function () { pm.response.to.have.status(202); });",
+                  "pm.test('returns generic message', function () {",
+                  "  pm.expect(pm.response.json().data.message).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"demo@example.com\"\n}"
+            },
+            "url": "{{base_url}}/v1/auth/password/forgot"
+          },
+          "response": [
+            {
+              "name": "202 Reset link queued",
+              "status": "Accepted",
+              "code": 202,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"data\": {\n    \"message\": \"If an account exists for that email, a reset link has been sent.\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "List active sessions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('returns active sessions with current marked', function () {",
+                  "  const sessions = pm.response.json().data;",
+                  "  pm.expect(sessions).to.be.an('array').that.is.not.empty;",
+                  "  pm.expect(sessions.some(function (s) { return s.current === true; })).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/v1/auth/sessions"
+          },
+          "response": [
+            {
+              "name": "200 Active sessions",
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"data\": [\n    {\n      \"id\": \"sess-1111\",\n      \"user_agent\": \"Mozilla/5.0\",\n      \"ip_address\": \"127.0.0.1\",\n      \"created_at\": \"2026-12-31T10:00:00Z\",\n      \"last_used_at\": \"2026-12-31T10:05:00Z\",\n      \"expires_at\": \"2027-01-07T10:00:00Z\",\n      \"current\": true\n    }\n  ]\n}"
+            }
+          ]
+        },
+        {
+          "name": "Revoke other sessions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{base_url}}/v1/auth/sessions/revoke-others"
+          },
+          "response": [
+            {
+              "name": "204 Other sessions revoked",
+              "status": "No Content",
+              "code": 204,
+              "header": [],
+              "body": ""
+            }
+          ]
+        },
+        {
           "name": "Sign out",
           "request": {
             "method": "POST",

@@ -139,3 +139,11 @@ REDIS_URL=redis://redis:6379/0 docker compose --profile redis up --build
 ```
 
 To open the repo in a preconfigured dev container (Go, Node 22, Postgres, and Air), use **Reopen in Container** in VS Code or Cursor with `.devcontainer/devcontainer.json`.
+
+## Full Auth, Mailer, and Sessions
+
+- Password reset: `POST /v1/auth/password/forgot` (always 202 with the same body) and `POST /v1/auth/password/reset` (single-use hashed token, 30 minute expiry, revokes all active sessions).
+- Email verification: verification token on signup, `POST /v1/auth/email/verify`, `POST /v1/auth/email/resend`, and `REQUIRE_EMAIL_VERIFICATION` (default false).
+- Social sign-in: Google and GitHub OAuth2 with PKCE and state cookie (`GET /v1/auth/providers`, `GET /v1/auth/oauth/{provider}/start`, `GET /v1/auth/oauth/{provider}/callback`). Enabled only when client ID and secret are set, and faked automatically in `cmd/mock`.
+- Sessions: `GET /v1/auth/sessions`, `DELETE /v1/auth/sessions/{id}`, and `POST /v1/auth/sessions/revoke-others`, backed by a Security page in the web app.
+- Mailer: dev log mailer by default, SMTP mailer via worker jobs, and Mailpit included in `docker-compose.yml` (SMTP on port 1025, web UI on port 8025).

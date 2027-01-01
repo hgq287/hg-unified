@@ -38,7 +38,9 @@ type Store struct {
 	codes     map[string]domain.AuthCode
 	tokens    map[string]domain.RefreshToken
 	auditLogs []domain.AuditLog
-	jobs      map[string]domain.Job
+	jobs       map[string]domain.Job
+	authTokens map[string]domain.AuthToken
+	identities map[string]domain.UserIdentity
 }
 
 // NewStore creates an empty in-memory store.
@@ -50,7 +52,9 @@ func NewStore() *Store {
 		codes:     make(map[string]domain.AuthCode),
 		tokens:    make(map[string]domain.RefreshToken),
 		auditLogs: make([]domain.AuditLog, 0),
-		jobs:      make(map[string]domain.Job),
+		jobs:       make(map[string]domain.Job),
+		authTokens: make(map[string]domain.AuthToken),
+		identities: make(map[string]domain.UserIdentity),
 	}
 }
 
@@ -249,6 +253,35 @@ func (s *Store) UpdateRole(_ context.Context, id, role string, updatedAt time.Ti
 	return u, nil
 }
 
+func (s *Store) UpdatePassword(_ context.Context, id, passwordHash string, updatedAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[id]
+	if !ok {
+		return apperr.NotFound("User not found.")
+	}
+	u.PasswordHash = passwordHash
+	u.UpdatedAt = updatedAt
+	s.users[id] = u
+	return nil
+}
+
+func (s *Store) MarkEmailVerified(_ context.Context, id string, verifiedAt time.Time) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[id]
+	if !ok {
+		return domain.User{}, apperr.NotFound("User not found.")
+	}
+	if u.EmailVerifiedAt == nil {
+		t := verifiedAt
+		u.EmailVerifiedAt = &t
+	}
+	u.UpdatedAt = verifiedAt
+	s.users[id] = u
+	return u, nil
+}
+
 // --- Repository views ---
 
 // PostRepo returns a domain.PostRepository view over this store.
@@ -265,6 +298,26 @@ func (s *Store) AuditRepo() domain.AuditLogRepository { return &auditRepo{s: s} 
 
 // JobRepo returns a domain.JobRepository view over this store.
 func (s *Store) JobRepo() domain.JobRepository { return &jobRepo{s: s} }
+
+// AuthTokenRepo returns a domain.AuthTokenRepository view over this store.
+func (s *Store) AuthTokenRepo() domain.AuthTokenRepository { return &authTokenRepo{s: s} }
+
+// IdentityRepo returns a domain.UserIdentityRepository view over this store.
+func (s *Store) IdentityRepo() domain.UserIdentityRepository { return &identityRepo{s: s} }
+
+// ListJobs returns all stored jobs sorted newest first (used by mock outbox and tests).
+func (s *Store) ListJobs() []domain.Job {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.Job, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		out = append(out, j)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
 
 type postRepo struct{ s *Store }
 
@@ -399,6 +452,12 @@ type tokenRepo struct{ s *Store }
 func (r *tokenRepo) Save(_ context.Context, t domain.RefreshToken) error {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
+	if t.FamilyID == "" {
+		t.FamilyID = t.ID
+	}
+	if t.LastUsedAt.IsZero() {
+		t.LastUsedAt = t.CreatedAt
+	}
 	r.s.tokens[t.TokenHash] = t
 	return nil
 }
@@ -432,6 +491,72 @@ func (r *tokenRepo) RevokeAllForUser(_ context.Context, userID string) error {
 	now := time.Now().UTC()
 	for hash, t := range r.s.tokens {
 		if t.UserID == userID && t.RevokedAt == nil {
+			t.RevokedAt = &now
+			r.s.tokens[hash] = t
+		}
+	}
+	return nil
+}
+
+func (r *tokenRepo) ListActiveSessionsForUser(_ context.Context, userID string, now time.Time) ([]domain.RefreshToken, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	byFamily := make(map[string]domain.RefreshToken)
+	for _, t := range r.s.tokens {
+		if t.UserID != userID || t.RevokedAt != nil || !t.ExpiresAt.After(now) {
+			continue
+		}
+		fid := t.FamilyID
+		if fid == "" {
+			fid = t.ID
+		}
+		if existing, ok := byFamily[fid]; !ok || t.LastUsedAt.After(existing.LastUsedAt) {
+			t.FamilyID = fid
+			byFamily[fid] = t
+		}
+	}
+	out := make([]domain.RefreshToken, 0, len(byFamily))
+	for _, t := range byFamily {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].LastUsedAt.After(out[j].LastUsedAt)
+	})
+	return out, nil
+}
+
+func (r *tokenRepo) RevokeFamilyForUser(_ context.Context, userID, familyID string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	now := time.Now().UTC()
+	revoked := false
+	for hash, t := range r.s.tokens {
+		fid := t.FamilyID
+		if fid == "" {
+			fid = t.ID
+		}
+		if t.UserID == userID && fid == familyID && t.RevokedAt == nil {
+			t.RevokedAt = &now
+			r.s.tokens[hash] = t
+			revoked = true
+		}
+	}
+	if !revoked {
+		return apperr.NotFound("Session not found.")
+	}
+	return nil
+}
+
+func (r *tokenRepo) RevokeOtherFamiliesForUser(_ context.Context, userID, keepFamilyID string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	now := time.Now().UTC()
+	for hash, t := range r.s.tokens {
+		fid := t.FamilyID
+		if fid == "" {
+			fid = t.ID
+		}
+		if t.UserID == userID && fid != keepFamilyID && t.RevokedAt == nil {
 			t.RevokedAt = &now
 			r.s.tokens[hash] = t
 		}
@@ -664,4 +789,89 @@ func (r *jobRepo) CountPending(_ context.Context) (int, error) {
 		}
 	}
 	return count, nil
+}
+
+type authTokenRepo struct{ s *Store }
+
+func (r *authTokenRepo) Save(_ context.Context, token domain.AuthToken) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	r.s.authTokens[token.TokenHash] = token
+	return nil
+}
+
+func (r *authTokenRepo) ConsumeByHash(_ context.Context, tokenHash string, purpose domain.AuthTokenPurpose, now time.Time) (domain.AuthToken, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	tok, ok := r.s.authTokens[tokenHash]
+	if !ok || tok.Purpose != purpose || tok.UsedAt != nil || !tok.ExpiresAt.After(now) {
+		return domain.AuthToken{}, apperr.BadRequest("Token is invalid or has expired.")
+	}
+	t := now
+	tok.UsedAt = &t
+	r.s.authTokens[tokenHash] = tok
+	return tok, nil
+}
+
+func (r *authTokenRepo) InvalidateForUser(_ context.Context, userID string, purpose domain.AuthTokenPurpose, now time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	t := now
+	for h, tok := range r.s.authTokens {
+		if tok.UserID == userID && tok.Purpose == purpose && tok.UsedAt == nil {
+			tok.UsedAt = &t
+			r.s.authTokens[h] = tok
+		}
+	}
+	return nil
+}
+
+func (r *authTokenRepo) DeleteExpired(_ context.Context, now time.Time) (int64, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	var n int64
+	for h, tok := range r.s.authTokens {
+		if tok.ExpiresAt.Before(now) || (tok.UsedAt != nil && tok.UsedAt.Before(now)) {
+			delete(r.s.authTokens, h)
+			n++
+		}
+	}
+	return n, nil
+}
+
+type identityRepo struct{ s *Store }
+
+func (r *identityRepo) FindByProvider(_ context.Context, provider, providerUserID string) (domain.UserIdentity, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	key := strings.ToLower(provider) + ":" + providerUserID
+	id, ok := r.s.identities[key]
+	if !ok {
+		return domain.UserIdentity{}, apperr.NotFound("Identity not found.")
+	}
+	return id, nil
+}
+
+func (r *identityRepo) Save(_ context.Context, identity domain.UserIdentity) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	identity.Provider = strings.ToLower(identity.Provider)
+	identity.Email = strings.ToLower(identity.Email)
+	key := identity.Provider + ":" + identity.ProviderUserID
+	if _, exists := r.s.identities[key]; !exists {
+		r.s.identities[key] = identity
+	}
+	return nil
+}
+
+func (r *identityRepo) ListByUser(_ context.Context, userID string) ([]domain.UserIdentity, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	out := make([]domain.UserIdentity, 0)
+	for _, id := range r.s.identities {
+		if id.UserID == userID {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }

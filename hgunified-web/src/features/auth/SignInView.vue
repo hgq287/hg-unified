@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRouter } from "vue-router";
 import { ApiError } from "@/shared/api/client";
@@ -10,6 +10,7 @@ import UiButton from "@/shared/ui/UiButton.vue";
 import UiCard from "@/shared/ui/UiCard.vue";
 import UiInput from "@/shared/ui/UiInput.vue";
 import { validateEmail, validatePassword } from "@/shared/ui/validation";
+import { authApi } from "./auth.api";
 import { useAuthStore } from "./auth.store";
 
 const auth = useAuthStore();
@@ -21,6 +22,15 @@ const email = ref(appConfig.apiMode === "mock" ? "demo@example.com" : "");
 const password = ref(appConfig.apiMode === "mock" ? "DemoPass123!" : "");
 const fieldErrors = ref<Record<string, string>>({});
 const formError = ref("");
+const providers = ref<string[]>([]);
+
+onMounted(async () => {
+  try {
+    providers.value = await authApi.listProviders();
+  } catch {
+    providers.value = [];
+  }
+});
 
 async function handleSubmit() {
   formError.value = "";
@@ -46,6 +56,10 @@ async function handleSubmit() {
       toast.error(formError.value);
     }
   }
+}
+
+function startSocial(provider: string) {
+  window.location.href = authApi.socialStartUrl(provider);
 }
 </script>
 
@@ -81,10 +95,42 @@ async function handleSubmit() {
           :error="fieldErrors.password"
           required
         />
+        <div class="text-right text-xs">
+          <RouterLink
+            to="/forgot-password"
+            class="font-medium text-slate-600 underline hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+          >
+            {{ t("auth.forgotPasswordLink") }}
+          </RouterLink>
+        </div>
         <UiButton type="submit" class="w-full" :loading="auth.loading">
           {{ t("auth.signInButton") }}
         </UiButton>
       </form>
+
+      <div
+        v-if="providers.length > 0"
+        class="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800"
+      >
+        <UiButton
+          v-if="providers.includes('google')"
+          type="button"
+          variant="secondary"
+          class="w-full"
+          @click="startSocial('google')"
+        >
+          {{ t("auth.continueWithGoogle") }}
+        </UiButton>
+        <UiButton
+          v-if="providers.includes('github')"
+          type="button"
+          variant="secondary"
+          class="w-full"
+          @click="startSocial('github')"
+        >
+          {{ t("auth.continueWithGitHub") }}
+        </UiButton>
+      </div>
 
       <p class="text-center text-sm text-slate-600 dark:text-slate-400">
         {{ t("auth.needAccount") }}

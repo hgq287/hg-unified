@@ -79,3 +79,9 @@ If you build a feature by hand, follow the `posts` pattern in this order:
 2. Contracts: `./scripts/run-contract-tests.sh` passes against `cmd/mock`.
 3. Frontend: `cd hgunified-web && npm run api:gen && npm run typecheck && npm run lint && npm run format:check && npm run test && npm run build`.
 4. If you changed the generator or wiring markers, run `./scripts/test-generator.sh`.
+
+## Go Version and Auth Rules
+
+- `backend/go.mod` is the single source of truth for the Go version. Run `./scripts/check-go-version.sh` whenever updating Go.
+- Auth endpoints use httpOnly `hg_refresh_token` cookies scoped to `/v1/auth` with `X-CSRF-Token` double-submit checks for browsers, and still accept JSON body refresh tokens for non-browser clients.
+- Password reset, email verification, and social OAuth providers live in `backend/internal/usecase/auth/` and `backend/internal/platform/mailer/`.

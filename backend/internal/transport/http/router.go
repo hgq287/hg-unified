@@ -2,7 +2,9 @@ package httptransport
 
 import (
 	"log/slog"
+	"crypto/rand"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hgq287/hg-unified/backend/internal/domain"
@@ -31,12 +33,16 @@ type RouterOptions struct {
 	ReadyCheck         ReadinessCheck
 	AllowedOrigins     []string
 	TrustedProxies     []string
-	RateLimitPerMinute int
+	RateLimitPerMinute     int
+	AuthRateLimitPerMinute int
 	MockMode           bool
 	OpenAPIPath        string
 	EnableDocs         bool
 	CookieSecure       bool
 	RefreshTokenTTL    time.Duration
+	AppWebURL          string
+	AppAPIURL          string
+	MockOutbox         func() []domain.Job
 }
 
 // NewRouter builds the HTTP handler shared by both cmd/api and cmd/mock.
@@ -52,6 +58,13 @@ func NewRouter(opts RouterOptions) http.Handler {
 	}
 
 	trusted := parseTrustedProxies(opts.TrustedProxies)
+	oauthSecret := make([]byte, 32)
+	_, _ = rand.Read(oauthSecret)
+	authStore := opts.CacheStore
+	if authStore == nil {
+		authStore = cache.NewMemoryStore()
+	}
+	authLimit := opts.AuthRateLimitPerMinute
 
 	h := &handlers{
 		auth:        opts.AuthService,
@@ -64,7 +77,11 @@ func NewRouter(opts RouterOptions) http.Handler {
 		openAPIPath:    opts.OpenAPIPath,
 		cookieSecure:   opts.CookieSecure,
 		refreshTTL:     opts.RefreshTokenTTL,
-		allowedOrigins: opts.AllowedOrigins,
+		allowedOrigins:    opts.AllowedOrigins,
+		appWebURL:         strings.TrimRight(opts.AppWebURL, "/"),
+		appAPIURL:         strings.TrimRight(opts.AppAPIURL, "/"),
+		oauthCookieSecret: oauthSecret,
+		mockOutbox:        opts.MockOutbox,
 	}
 
 	mux := http.NewServeMux()
@@ -78,11 +95,25 @@ func NewRouter(opts RouterOptions) http.Handler {
 		mux.HandleFunc("GET /openapi.yaml", h.serveOpenAPI)
 	}
 
-	// Auth
-	mux.HandleFunc("POST /v1/auth/signup", h.signUp)
-	mux.HandleFunc("POST /v1/auth/signin", h.signIn)
+	// Auth (with tighter per-IP rate limits on sensitive endpoints)
+	mux.HandleFunc("POST /v1/auth/signup", routeRateLimit("rl:auth", authLimit, authStore, trusted, h.signUp))
+	mux.HandleFunc("POST /v1/auth/signin", routeRateLimit("rl:auth", authLimit, authStore, trusted, h.signIn))
 	mux.HandleFunc("POST /v1/auth/refresh", h.refresh)
 	mux.HandleFunc("POST /v1/auth/signout", h.signOut)
+	mux.HandleFunc("POST /v1/auth/password/forgot", routeRateLimit("rl:auth", authLimit, authStore, trusted, h.forgotPassword))
+	mux.HandleFunc("POST /v1/auth/password/reset", routeRateLimit("rl:auth", authLimit, authStore, trusted, h.resetPassword))
+	mux.HandleFunc("POST /v1/auth/email/verify", routeRateLimit("rl:auth", authLimit, authStore, trusted, h.verifyEmail))
+	mux.HandleFunc("POST /v1/auth/email/resend", routeRateLimit("rl:auth", authLimit, authStore, trusted, requireAuth(opts.JWT, h.resendVerificationEmail)))
+	mux.HandleFunc("GET /v1/auth/providers", h.listAuthProviders)
+	mux.HandleFunc("GET /v1/auth/oauth/{provider}/start", h.socialAuthStart)
+	mux.HandleFunc("GET /v1/auth/oauth/{provider}/callback", h.socialAuthCallback)
+	mux.HandleFunc("GET /v1/auth/sessions", requireAuth(opts.JWT, h.listSessions))
+	mux.HandleFunc("DELETE /v1/auth/sessions/{id}", requireAuth(opts.JWT, h.revokeSession))
+	mux.HandleFunc("POST /v1/auth/sessions/revoke-others", requireAuth(opts.JWT, h.revokeOtherSessions))
+
+	if opts.MockMode && opts.MockOutbox != nil {
+		mux.HandleFunc("GET /v1/mock/outbox", h.listMockOutbox)
+	}
 
 	// OAuth2
 	mux.HandleFunc("GET /v1/oauth/authorize", requireAuth(opts.JWT, h.oauthAuthorize))

@@ -6,6 +6,8 @@ services:
     command: sleep infinity
     environment:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/hg_unified?sslmode=disable
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
     depends_on:
       postgres:
         condition: service_healthy
@@ -24,6 +26,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
 
 volumes:
   devcontainer_postgres_data:

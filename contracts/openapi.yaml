@@ -152,6 +152,237 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/password/forgot:
+    post:
+      tags: [Auth]
+      summary: Request a password reset link
+      description: Always returns 202 Accepted with the same message to prevent email enumeration.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "202":
+          description: Reset link queued if account exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+  /v1/auth/password/reset:
+    post:
+      tags: [Auth]
+      summary: Reset password using a single-use token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token:
+                  type: string
+                password:
+                  type: string
+                  minLength: 8
+      responses:
+        "200":
+          description: Password reset and all sessions revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "400":
+          description: Invalid or expired token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/email/verify:
+    post:
+      tags: [Auth]
+      summary: Verify email address using a single-use token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        "200":
+          description: Email verified
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+        "400":
+          description: Invalid or expired token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/email/resend:
+    post:
+      tags: [Auth]
+      summary: Resend email verification link for the signed-in user
+      security:
+        - bearerAuth: []
+      responses:
+        "202":
+          description: Verification email queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/providers:
+    get:
+      tags: [Auth]
+      summary: List enabled social sign-in providers
+      responses:
+        "200":
+          description: Enabled providers list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [providers]
+                    properties:
+                      providers:
+                        type: array
+                        items:
+                          type: string
+  /v1/auth/oauth/{provider}/start:
+    get:
+      tags: [Auth]
+      summary: Start social OAuth2 + PKCE sign-in
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [google, github]
+      responses:
+        "302":
+          description: Redirect to provider authorization page
+        "404":
+          description: Provider is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/oauth/{provider}/callback:
+    get:
+      tags: [Auth]
+      summary: Handle social OAuth2 + PKCE callback
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [google, github]
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Signed-in payload when Accept header requests JSON
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "302":
+          description: Redirect back to web app after setting auth cookies
+        "400":
+          description: Invalid OAuth state or code
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/sessions:
+    get:
+      tags: [Auth]
+      summary: List active sessions for the signed-in user
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Active sessions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionListResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/sessions/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke a single active session
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Session revoked
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/sessions/revoke-others:
+    post:
+      tags: [Auth]
+      summary: Revoke all sessions except the current one
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: Other sessions revoked
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/oauth/authorize:
     get:
       tags: [OAuth2]
@@ -663,6 +894,45 @@ components:
         time:
           type: string
           format: date-time
+    MessageResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [message]
+          properties:
+            message:
+              type: string
+    Session:
+      type: object
+      required: [id, user_agent, ip_address, created_at, last_used_at, expires_at, current]
+      properties:
+        id:
+          type: string
+        user_agent:
+          type: string
+        ip_address:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        current:
+          type: boolean
+    SessionListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
     ErrorResponse:
       type: object
       required: [error]
@@ -707,6 +977,9 @@ components:
         role:
           type: string
           enum: [admin, member]
+        email_verified_at:
+          type: string
+          format: date-time
         created_at:
           type: string
           format: date-time
