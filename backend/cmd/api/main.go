@@ -120,6 +120,8 @@ func main() {
 		MockMode:           false,
 		OpenAPIPath:        cfg.OpenAPIPath,
 		EnableDocs:         cfg.EnableDocs,
+		CookieSecure:       cfg.AppEnv == "production",
+		RefreshTokenTTL:    cfg.RefreshTokenTTL,
 	})
 
 	httpServer := &http.Server{

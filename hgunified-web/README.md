@@ -37,3 +37,9 @@ Edit `.env.local`:
 - **Generated API types:** Domain types in `src/shared/types/api.ts` are derived from `src/shared/api/generated.ts`.
 - **Posts and drafts:** Signed-in users can switch between their own posts and drafts (`GET /v1/posts/mine`) and the public published feed (`GET /v1/posts`).
 - **UX essentials:** Global toast notifications (`src/shared/ui/toast.ts`), class-based dark mode toggle (`src/shared/ui/theme.ts`), English and Vietnamese i18n (`src/locales/en.json`, `src/locales/vi.json`), and a 404 page (`src/app/NotFoundView.vue`).
+
+## Session Security
+
+- Access tokens are kept in memory only and are never written to localStorage.
+- Refresh tokens live in an httpOnly `hg_refresh_token` cookie scoped to `/v1/auth` with `SameSite=Lax` (so OAuth redirects work cleanly).
+- Browser calls to `/v1/auth/refresh` and `/v1/auth/signout` send the `X-CSRF-Token` header from the `hg_csrf_token` cookie and use `credentials: "include"`.

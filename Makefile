@@ -51,6 +51,9 @@ test-contract:
 test-integration:
 	cd backend && go test -tags=integration -v ./internal/repository/postgres
 
+check-go-version:
+	./scripts/check-go-version.sh
+
 test-generator:
 	./scripts/test-generator.sh
 

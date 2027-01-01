@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -321,13 +322,13 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 		t.Fatalf("CountPending expected 1, got %d (err=%v)", pending, err)
 	}
 
-	claimed, ok, err := jobRepo.ClaimNext(ctx, now)
+	claimed, ok, err := jobRepo.ClaimNext(ctx, now, now.Add(30*time.Second), "worker-1")
 	if err != nil || !ok || claimed.ID != jobID || claimed.Attempts != 1 {
 		t.Fatalf("ClaimNext failed: ok=%v job=%+v err=%v", ok, claimed, err)
 	}
 
 	// No other job should be claimable while this one is processing.
-	if _, ok2, err := jobRepo.ClaimNext(ctx, now); err != nil || ok2 {
+	if _, ok2, err := jobRepo.ClaimNext(ctx, now, now.Add(30*time.Second), "worker-2"); err != nil || ok2 {
 		t.Fatalf("expected no second job to be claimed, ok=%v err=%v", ok2, err)
 	}
 
@@ -336,7 +337,7 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	if err := jobRepo.MarkFailed(ctx, jobID, "temporary SMTP error", &retryAt, now); err != nil {
 		t.Fatalf("MarkFailed: %v", err)
 	}
-	retried, ok, err := jobRepo.ClaimNext(ctx, now.Add(2*time.Second))
+	retried, ok, err := jobRepo.ClaimNext(ctx, now.Add(2*time.Second), now.Add(32*time.Second), "worker-1")
 	if err != nil || !ok || retried.ID != jobID || retried.Attempts != 2 {
 		t.Fatalf("ClaimNext after retry failed: ok=%v job=%+v err=%v", ok, retried, err)
 	}
@@ -348,5 +349,119 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	pendingAfter, err := jobRepo.CountPending(ctx)
 	if err != nil || pendingAfter != 0 {
 		t.Fatalf("CountPending after completion expected 0, got %d (err=%v)", pendingAfter, err)
+	}
+}
+
+func TestPostgresJobLeaseReapReleaseAndDead(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set, skipping Postgres integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := postgres.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	if err := postgres.MigrateUp(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	_, _ = pool.Exec(ctx, "TRUNCATE TABLE background_jobs")
+	jobRepo := pgrepo.NewJobRepository(pool)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	jobID := uuid.NewString()
+	_, err = jobRepo.Enqueue(ctx, domain.Job{
+		ID:          jobID,
+		Kind:        "email.welcome",
+		Payload:     []byte("{}"),
+		Status:      domain.JobStatusPending,
+		MaxAttempts: 2,
+		RunAt:       now.Add(-time.Second),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	claimed, ok, err := jobRepo.ClaimNext(ctx, now, now.Add(-time.Millisecond), "crashed-worker")
+	if err != nil || !ok || claimed.ID != jobID {
+		t.Fatalf("ClaimNext expired: ok=%v err=%v", ok, err)
+	}
+
+	reaped, err := jobRepo.RequeueExpiredLeases(ctx, now)
+	if err != nil || reaped != 1 {
+		t.Fatalf("RequeueExpiredLeases expected 1, got %d (err=%v)", reaped, err)
+	}
+
+	reclaimed, ok, err := jobRepo.ClaimNext(ctx, now.Add(time.Second), now.Add(30*time.Second), "healthy-worker")
+	if err != nil || !ok || reclaimed.ID != jobID {
+		t.Fatalf("ClaimNext after reap: ok=%v err=%v", ok, err)
+	}
+
+	if err := jobRepo.RenewLease(ctx, jobID, "healthy-worker", now.Add(time.Minute), now.Add(2*time.Second)); err != nil {
+		t.Fatalf("RenewLease: %v", err)
+	}
+
+	if err := jobRepo.ReleaseJob(ctx, jobID, "healthy-worker", now.Add(3*time.Second)); err != nil {
+		t.Fatalf("ReleaseJob: %v", err)
+	}
+
+	afterRelease, ok, err := jobRepo.ClaimNext(ctx, now.Add(4*time.Second), now.Add(30*time.Second), "healthy-worker-2")
+	if err != nil || !ok || afterRelease.ID != jobID {
+		t.Fatalf("ClaimNext after release: ok=%v err=%v", ok, err)
+	}
+
+	if err := jobRepo.MarkFailed(ctx, jobID, "fatal", nil, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("MarkFailed dead: %v", err)
+	}
+
+	var status string
+	if err := pool.QueryRow(ctx, "SELECT status FROM background_jobs WHERE id = $1", jobID).Scan(&status); err != nil {
+		t.Fatalf("query status: %v", err)
+	}
+	if status != string(domain.JobStatusDead) {
+		t.Fatalf("expected dead status, got %q", status)
+	}
+}
+
+func TestPostgresConcurrentMigrateUp(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set, skipping Postgres integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := postgres.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- postgres.MigrateUp(ctx, pool)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent MigrateUp failed: %v", err)
+		}
 	}
 }

@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
-import { browserTokenStorage } from "@/shared/api/client";
+import { apiClient, memoryTokenStorage } from "@/shared/api/client";
 import type { User } from "@/shared/types/api";
 import { authApi, type SignInInput, type SignUpInput } from "./auth.api";
 
@@ -10,17 +10,23 @@ export const useAuthStore = defineStore("auth", () => {
   const loading = ref(false);
 
   const isAuthenticated = computed(() =>
-    Boolean(user.value && browserTokenStorage.getAccessToken())
+    Boolean(user.value && memoryTokenStorage.getAccessToken())
   );
 
   async function init(): Promise<void> {
     if (initialized.value) return;
     initialized.value = true;
-    if (!browserTokenStorage.getAccessToken()) return;
+    if (!memoryTokenStorage.getAccessToken()) {
+      const refreshed = await apiClient.refreshSession();
+      if (refreshed) {
+        user.value = refreshed.user;
+      }
+      return;
+    }
     try {
       user.value = await authApi.getMe();
     } catch {
-      browserTokenStorage.clear();
+      memoryTokenStorage.clear();
       user.value = null;
     }
   }
@@ -29,7 +35,7 @@ export const useAuthStore = defineStore("auth", () => {
     loading.value = true;
     try {
       const payload = await authApi.signIn(input);
-      browserTokenStorage.setTokens(payload.tokens);
+      memoryTokenStorage.setTokens(payload.tokens);
       user.value = payload.user;
     } finally {
       loading.value = false;
@@ -40,7 +46,7 @@ export const useAuthStore = defineStore("auth", () => {
     loading.value = true;
     try {
       const payload = await authApi.signUp(input);
-      browserTokenStorage.setTokens(payload.tokens);
+      memoryTokenStorage.setTokens(payload.tokens);
       user.value = payload.user;
     } finally {
       loading.value = false;
@@ -48,15 +54,12 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   async function signOut(): Promise<void> {
-    const refreshToken = browserTokenStorage.getRefreshToken();
-    browserTokenStorage.clear();
+    memoryTokenStorage.clear();
     user.value = null;
-    if (refreshToken) {
-      try {
-        await authApi.signOut(refreshToken);
-      } catch {
-        // Ignore network errors during sign out; local tokens are already cleared.
-      }
+    try {
+      await authApi.signOut();
+    } catch {
+      // Ignore network errors during sign out because the local access token is already cleared.
     }
   }
 

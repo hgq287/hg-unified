@@ -29,10 +29,10 @@ export const authApi = {
     return res.data;
   },
 
-  async signOut(refreshToken: string): Promise<void> {
+  async signOut(): Promise<void> {
     await apiClient.request<void>("/v1/auth/signout", {
       method: "POST",
-      body: { refresh_token: refreshToken },
+      csrf: true,
     });
   },
 

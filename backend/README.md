@@ -77,3 +77,8 @@ Demo accounts:
   ```bash
   TEST_DATABASE_URL="postgres://app:app@127.0.0.1:5432/app_test?sslmode=disable" go test -tags=integration -v ./internal/repository/postgres
   ```
+
+## Worker Leases and Migration Safety
+
+- Background jobs use a lease (`locked_until` and `worker_id`). Running workers renew the lease on a heartbeat, a reaper requeues jobs with expired leases, graceful shutdown releases in-flight jobs back to `pending`, and jobs past `max_attempts` move to `dead`.
+- `MigrateUp` holds a Postgres advisory lock (`pg_advisory_lock`) so concurrent startups wait safely. `AUTO_MIGRATE` defaults to `false` in production and `true` in local development.

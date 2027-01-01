@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// migrationLockKey is a fixed Postgres advisory lock ID so concurrent migrations wait cleanly.
+const migrationLockKey int64 = 7522999238196553321
+
 // Connect opens a Postgres connection pool and verifies it with a ping.
 func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
@@ -37,13 +40,29 @@ func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 }
 
 // MigrateUp runs every embedded *.up.sql migration that has not been applied yet.
+// It acquires a Postgres session advisory lock so concurrent startups wait instead of racing.
 func MigrateUp(ctx context.Context, pool *pgxpool.Pool) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+		return fmt.Errorf("acquire migration advisory lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, migrationLockKey)
+	}()
+
 	const createTable = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );`
-	if _, err := pool.Exec(ctx, createTable); err != nil {
+	if _, err := conn.Exec(ctx, createTable); err != nil {
 		return fmt.Errorf("create schema_migrations table: %w", err)
 	}
 
@@ -62,7 +81,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 	for _, name := range files {
 		var alreadyApplied bool
-		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&alreadyApplied)
+		err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&alreadyApplied)
 		if err != nil {
 			return fmt.Errorf("check migration %s: %w", name, err)
 		}
@@ -75,7 +94,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
 
-		tx, err := pool.Begin(ctx)
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", name, err)
 		}

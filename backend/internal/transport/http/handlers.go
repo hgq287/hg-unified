@@ -28,7 +28,10 @@ type handlers struct {
 	// +gen:feature-handler-fields
 	readyCheck  ReadinessCheck
 	mode        string
-	openAPIPath string
+	openAPIPath    string
+	cookieSecure   bool
+	refreshTTL     time.Duration
+	allowedOrigins []string
 }
 
 func (h *handlers) healthz(w http.ResponseWriter, _ *http.Request) {
@@ -113,6 +116,7 @@ func (h *handlers) signUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	h.setAuthCookies(w, r, res.Tokens.RefreshToken)
 	writeData(w, http.StatusCreated, res)
 }
 
@@ -127,6 +131,7 @@ func (h *handlers) signIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	h.setAuthCookies(w, r, res.Tokens.RefreshToken)
 	writeData(w, http.StatusOK, res)
 }
 
@@ -135,28 +140,39 @@ type refreshBody struct {
 }
 
 func (h *handlers) refresh(w http.ResponseWriter, r *http.Request) {
-	var body refreshBody
-	if err := decodeJSON(r, &body); err != nil {
-		writeError(w, r, err)
-		return
-	}
-	res, err := h.auth.Refresh(r.Context(), body.RefreshToken)
+	token, usedCookie, err := h.decodeOptionalRefreshToken(r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	if token == "" {
+		writeError(w, r, apperr.Unauthorized("Missing refresh token."))
+		return
+	}
+	res, err := h.auth.Refresh(r.Context(), token)
+	if err != nil {
+		if usedCookie {
+			h.clearAuthCookies(w, r)
+		}
+		writeError(w, r, err)
+		return
+	}
+	h.setAuthCookies(w, r, res.Tokens.RefreshToken)
 	writeData(w, http.StatusOK, res)
 }
 
 func (h *handlers) signOut(w http.ResponseWriter, r *http.Request) {
-	var body refreshBody
-	if err := decodeJSON(r, &body); err != nil {
+	token, _, err := h.decodeOptionalRefreshToken(r)
+	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if err := h.auth.SignOut(r.Context(), body.RefreshToken); err != nil {
-		writeError(w, r, err)
-		return
+	h.clearAuthCookies(w, r)
+	if token != "" {
+		if err := h.auth.SignOut(r.Context(), token); err != nil {
+			writeError(w, r, err)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -189,6 +205,7 @@ func (h *handlers) oauthToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	h.setAuthCookies(w, r, pair.RefreshToken)
 	writeJSON(w, http.StatusOK, pair)
 }
 

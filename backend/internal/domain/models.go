@@ -79,6 +79,7 @@ const (
 	JobStatusProcessing JobStatus = "processing"
 	JobStatusCompleted  JobStatus = "completed"
 	JobStatusFailed     JobStatus = "failed"
+	JobStatusDead       JobStatus = "dead"
 )
 
 // Job represents an asynchronous unit of work handled by cmd/worker.
@@ -92,6 +93,8 @@ type Job struct {
 	LastError   string
 	RunAt       time.Time
 	LockedAt    *time.Time
+	LockedUntil *time.Time
+	WorkerID    string
 	CompletedAt *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time

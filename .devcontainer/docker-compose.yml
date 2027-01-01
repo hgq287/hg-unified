@@ -1,6 +1,6 @@
 services:
   app:
-    image: mcr.microsoft.com/devcontainers/go:1-1.24-bookworm
+    image: mcr.microsoft.com/devcontainers/go:1-1.26-bookworm
     volumes:
       - ..:/workspace:cached
     command: sleep infinity

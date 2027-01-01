@@ -496,6 +496,14 @@ func (r *auditRepo) List(_ context.Context, filter domain.AuditLogFilter) ([]dom
 
 type jobRepo struct{ s *Store }
 
+// GetJob returns a copy of a stored job by ID (useful in tests).
+func (s *Store) GetJob(id string) (domain.Job, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	j, ok := s.jobs[id]
+	return j, ok
+}
+
 func (r *jobRepo) Enqueue(_ context.Context, job domain.Job) (domain.Job, error) {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
@@ -512,7 +520,7 @@ func (r *jobRepo) Enqueue(_ context.Context, job domain.Job) (domain.Job, error)
 	return job, nil
 }
 
-func (r *jobRepo) ClaimNext(_ context.Context, now time.Time) (domain.Job, bool, error) {
+func (r *jobRepo) ClaimNext(_ context.Context, now time.Time, leaseUntil time.Time, workerID string) (domain.Job, bool, error) {
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
 
@@ -533,10 +541,75 @@ func (r *jobRepo) ClaimNext(_ context.Context, now time.Time) (domain.Job, bool,
 	chosen.Status = domain.JobStatusProcessing
 	chosen.Attempts++
 	t := now
+	lu := leaseUntil
 	chosen.LockedAt = &t
+	chosen.LockedUntil = &lu
+	chosen.WorkerID = workerID
 	chosen.UpdatedAt = now
 	r.s.jobs[chosen.ID] = *chosen
 	return *chosen, true, nil
+}
+
+func (r *jobRepo) RenewLease(_ context.Context, id string, workerID string, leaseUntil time.Time, now time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	j, ok := r.s.jobs[id]
+	if !ok || j.Status != domain.JobStatusProcessing || j.WorkerID != workerID {
+		return nil
+	}
+	lu := leaseUntil
+	j.LockedUntil = &lu
+	j.UpdatedAt = now
+	r.s.jobs[id] = j
+	return nil
+}
+
+func (r *jobRepo) RequeueExpiredLeases(_ context.Context, now time.Time) (int64, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	var count int64
+	for id, j := range r.s.jobs {
+		if j.Status != domain.JobStatusProcessing || j.LockedUntil == nil || j.LockedUntil.After(now) {
+			continue
+		}
+		j.LockedAt = nil
+		j.LockedUntil = nil
+		j.WorkerID = ""
+		j.UpdatedAt = now
+		if j.Attempts >= j.MaxAttempts {
+			j.Status = domain.JobStatusDead
+			t := now
+			j.CompletedAt = &t
+			j.LastError = "worker lease expired after max attempts"
+		} else {
+			j.Status = domain.JobStatusPending
+			j.RunAt = now
+			j.LastError = "worker lease expired"
+		}
+		r.s.jobs[id] = j
+		count++
+	}
+	return count, nil
+}
+
+func (r *jobRepo) ReleaseJob(_ context.Context, id string, workerID string, now time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	j, ok := r.s.jobs[id]
+	if !ok || j.Status != domain.JobStatusProcessing || j.WorkerID != workerID {
+		return nil
+	}
+	j.Status = domain.JobStatusPending
+	if j.Attempts > 0 {
+		j.Attempts--
+	}
+	j.LockedAt = nil
+	j.LockedUntil = nil
+	j.WorkerID = ""
+	j.RunAt = now
+	j.UpdatedAt = now
+	r.s.jobs[id] = j
+	return nil
 }
 
 func (r *jobRepo) MarkCompleted(_ context.Context, id string, completedAt time.Time) error {
@@ -547,6 +620,9 @@ func (r *jobRepo) MarkCompleted(_ context.Context, id string, completedAt time.T
 		return apperr.NotFound("Job not found.")
 	}
 	j.Status = domain.JobStatusCompleted
+	j.LockedAt = nil
+	j.LockedUntil = nil
+	j.WorkerID = ""
 	t := completedAt
 	j.CompletedAt = &t
 	j.UpdatedAt = completedAt
@@ -563,12 +639,16 @@ func (r *jobRepo) MarkFailed(_ context.Context, id string, lastErr string, retry
 	}
 	j.LastError = lastErr
 	j.LockedAt = nil
+	j.LockedUntil = nil
+	j.WorkerID = ""
 	j.UpdatedAt = now
 	if retryAt != nil {
 		j.Status = domain.JobStatusPending
 		j.RunAt = *retryAt
 	} else {
-		j.Status = domain.JobStatusFailed
+		j.Status = domain.JobStatusDead
+		t := now
+		j.CompletedAt = &t
 	}
 	r.s.jobs[id] = j
 	return nil

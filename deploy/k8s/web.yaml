@@ -16,6 +16,10 @@ spec:
         - name: web
           image: hgunified-web:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
               containerPort: 80
@@ -44,7 +48,8 @@ kind: Service
 metadata:
   name: hgunified-web
 spec:
-  type: LoadBalancer
+  # Use ClusterIP behind an Ingress or Gateway with TLS termination.
+  type: ClusterIP
   selector:
     app: hgunified-web
   ports:

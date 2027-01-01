@@ -85,7 +85,8 @@ func loadRaw() (Config, []string) {
 		corsRaw = defaultOrigins
 	}
 
-	autoMigrate, err := parseEnvBool("AUTO_MIGRATE", true)
+	defaultAutoMigrate := strings.ToLower(strings.TrimSpace(appEnv)) != "production"
+	autoMigrate, err := parseEnvBool("AUTO_MIGRATE", defaultAutoMigrate)
 	if err != nil {
 		parseErrs = append(parseErrs, err.Error())
 	}

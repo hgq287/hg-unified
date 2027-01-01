@@ -3,6 +3,7 @@ package httptransport
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
@@ -34,6 +35,8 @@ type RouterOptions struct {
 	MockMode           bool
 	OpenAPIPath        string
 	EnableDocs         bool
+	CookieSecure       bool
+	RefreshTokenTTL    time.Duration
 }
 
 // NewRouter builds the HTTP handler shared by both cmd/api and cmd/mock.
@@ -58,7 +61,10 @@ func NewRouter(opts RouterOptions) http.Handler {
 		// +gen:feature-handlers-init
 		readyCheck:  opts.ReadyCheck,
 		mode:        mode,
-		openAPIPath: opts.OpenAPIPath,
+		openAPIPath:    opts.OpenAPIPath,
+		cookieSecure:   opts.CookieSecure,
+		refreshTTL:     opts.RefreshTokenTTL,
+		allowedOrigins: opts.AllowedOrigins,
 	}
 
 	mux := http.NewServeMux()

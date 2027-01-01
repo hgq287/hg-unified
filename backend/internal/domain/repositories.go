@@ -33,7 +33,10 @@ type AuditLogRepository interface {
 // JobRepository manages queued background jobs.
 type JobRepository interface {
 	Enqueue(ctx context.Context, job Job) (Job, error)
-	ClaimNext(ctx context.Context, now time.Time) (Job, bool, error)
+	ClaimNext(ctx context.Context, now time.Time, leaseUntil time.Time, workerID string) (Job, bool, error)
+	RenewLease(ctx context.Context, id string, workerID string, leaseUntil time.Time, now time.Time) error
+	RequeueExpiredLeases(ctx context.Context, now time.Time) (int64, error)
+	ReleaseJob(ctx context.Context, id string, workerID string, now time.Time) error
 	MarkCompleted(ctx context.Context, id string, completedAt time.Time) error
 	MarkFailed(ctx context.Context, id string, lastErr string, retryAt *time.Time, now time.Time) error
 	CountPending(ctx context.Context) (int, error)

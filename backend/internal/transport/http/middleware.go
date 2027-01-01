@@ -170,7 +170,7 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id, X-Mock-Status, X-Mock-Delay-Ms, traceparent, tracestate")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Request-Id, X-Mock-Status, X-Mock-Delay-Ms, traceparent, tracestate")
 				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, X-Trace-Id, X-RateLimit-Remaining")
 			}
 			if r.Method == http.MethodOptions {

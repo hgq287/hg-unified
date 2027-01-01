@@ -487,3 +487,94 @@ func TestTrustedProxiesRateLimit(t *testing.T) {
 		t.Fatalf("trusted proxy different client expected 200, got %d", pr2.Code)
 	}
 }
+
+func TestCookieRefreshAndSignOutWithCSRF(t *testing.T) {
+	router := newTestRouter(t, false, 0)
+
+	// 1. Sign in and capture httpOnly refresh cookie and CSRF cookie.
+	signInReq := httptest.NewRequest(http.MethodPost, "/v1/auth/signin", strings.NewReader(`{"email":"demo@example.com","password":"DemoPass123!"}`))
+	signInReq.Header.Set("Content-Type", "application/json")
+	signInRec := httptest.NewRecorder()
+	router.ServeHTTP(signInRec, signInReq)
+	if signInRec.Code != http.StatusOK {
+		t.Fatalf("signin expected 200, got %d: %s", signInRec.Code, signInRec.Body.String())
+	}
+
+	var refreshCookie, csrfCookie *http.Cookie
+	for _, c := range signInRec.Result().Cookies() {
+		switch c.Name {
+		case "hg_refresh_token":
+			refreshCookie = c
+		case "hg_csrf_token":
+			csrfCookie = c
+		}
+	}
+	if refreshCookie == nil || !refreshCookie.HttpOnly || refreshCookie.Path != "/v1/auth" {
+		t.Fatalf("expected httpOnly hg_refresh_token cookie scoped to /v1/auth, got %+v", refreshCookie)
+	}
+	if csrfCookie == nil || csrfCookie.HttpOnly {
+		t.Fatalf("expected readable hg_csrf_token cookie, got %+v", csrfCookie)
+	}
+
+	// 2. Cookie refresh WITHOUT X-CSRF-Token must fail with 403.
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", nil)
+	noCSRFReq.AddCookie(refreshCookie)
+	noCSRFReq.AddCookie(csrfCookie)
+	noCSRFRec := httptest.NewRecorder()
+	router.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("refresh without CSRF header expected 403, got %d", noCSRFRec.Code)
+	}
+
+	// 3. Cookie refresh with mismatched X-CSRF-Token must fail with 403.
+	badCSRFReq := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", nil)
+	badCSRFReq.AddCookie(refreshCookie)
+	badCSRFReq.AddCookie(csrfCookie)
+	badCSRFReq.Header.Set("X-CSRF-Token", "wrong-token")
+	badCSRFRec := httptest.NewRecorder()
+	router.ServeHTTP(badCSRFRec, badCSRFReq)
+	if badCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("refresh with mismatched CSRF expected 403, got %d", badCSRFRec.Code)
+	}
+
+	// 4. Cookie refresh with valid X-CSRF-Token succeeds and rotates refresh cookie.
+	okReq := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", nil)
+	okReq.AddCookie(refreshCookie)
+	okReq.AddCookie(csrfCookie)
+	okReq.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	okRec := httptest.NewRecorder()
+	router.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("refresh with valid CSRF expected 200, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	var rotatedCookie *http.Cookie
+	for _, c := range okRec.Result().Cookies() {
+		if c.Name == "hg_refresh_token" {
+			rotatedCookie = c
+		}
+	}
+	if rotatedCookie == nil || rotatedCookie.Value == refreshCookie.Value {
+		t.Fatalf("expected rotated refresh cookie on refresh")
+	}
+
+	// 5. Sign out with cookie + CSRF returns 204 and clears cookies.
+	outReq := httptest.NewRequest(http.MethodPost, "/v1/auth/signout", nil)
+	outReq.AddCookie(rotatedCookie)
+	outReq.AddCookie(csrfCookie)
+	outReq.Header.Set("X-CSRF-Token", csrfCookie.Value)
+	outRec := httptest.NewRecorder()
+	router.ServeHTTP(outRec, outReq)
+	if outRec.Code != http.StatusNoContent {
+		t.Fatalf("signout with cookie expected 204, got %d: %s", outRec.Code, outRec.Body.String())
+	}
+	var cleared bool
+	for _, c := range outRec.Result().Cookies() {
+		if c.Name == "hg_refresh_token" && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("expected hg_refresh_token cookie to be cleared on signout")
+	}
+}
