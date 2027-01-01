@@ -1,0 +1,12 @@
+ALTER TABLE users
+  DROP COLUMN IF EXISTS avatar_file_id;
+
+DROP TABLE IF EXISTS files;
+
+DROP INDEX IF EXISTS idx_posts_team_id;
+ALTER TABLE posts
+  DROP COLUMN IF EXISTS team_id;
+
+DROP TABLE IF EXISTS team_invites;
+DROP TABLE IF EXISTS team_members;
+DROP TABLE IF EXISTS teams;

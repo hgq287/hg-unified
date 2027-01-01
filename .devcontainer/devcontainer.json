@@ -9,14 +9,16 @@
     },
     "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
   },
-  "forwardPorts": [5173, 8080, 8081, 50051, 5432, 8025],
+  "forwardPorts": [5173, 8080, 8081, 50051, 5432, 8025, 9000, 9001],
   "portsAttributes": {
     "5173": { "label": "Web (Vite)" },
     "8080": { "label": "Go API" },
     "8081": { "label": "Go Mock API" },
     "50051": { "label": "gRPC" },
     "5432": { "label": "Postgres" },
-    "8025": { "label": "Mailpit UI" }
+    "8025": { "label": "Mailpit UI" },
+    "9000": { "label": "MinIO S3 API" },
+    "9001": { "label": "MinIO Console" }
   },
   "postCreateCommand": "bash -lc './scripts/gen-keys.sh && ([ -f backend/.env ] || cp backend/.env.example backend/.env) && ([ -f hgunified-web/.env.local ] || cp hgunified-web/.env.example hgunified-web/.env.local) && (cd backend && go mod download) && (cd hgunified-web && npm ci) && go install github.com/air-verse/air@latest'",
   "customizations": {

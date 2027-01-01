@@ -7,7 +7,8 @@
     "darkMode": "Chế độ tối",
     "lightMode": "Chế độ sáng",
     "language": "Ngôn ngữ",
-    "security": "Bảo mật"
+    "security": "Bảo mật",
+    "team": "Cai dat nhom"
   },
   "auth": {
     "signInTitle": "Đăng nhập",
@@ -68,7 +69,16 @@
     "title": "Hồ sơ",
     "subtitle": "Cập nhật tên hiển thị và địa chỉ email của bạn.",
     "save": "Lưu thay đổi",
-    "savedToast": "Đã lưu hồ sơ."
+    "savedToast": "Đã lưu hồ sơ.",
+    "avatarTitle": "Anh dai dien",
+    "avatarHelp": "PNG, JPEG hoac WebP toi da 2 MB.",
+    "chooseImage": "Chon anh",
+    "uploadAvatar": "Tai len va luu anh",
+    "removeAvatar": "Xoa anh dai dien",
+    "avatarSavedToast": "Da cap nhat anh dai dien.",
+    "avatarRemovedToast": "Da xoa anh dai dien.",
+    "avatarTypeError": "Vui long chon anh PNG, JPEG hoac WebP.",
+    "avatarSizeError": "Anh phai nho hon hoac bang 2 MB."
   },
   "posts": {
     "title": "Bài viết",
@@ -101,5 +111,50 @@
     "noSessionsDesc": "Đăng nhập để bắt đầu phiên mới.",
     "sessionRevoked": "Đã đăng xuất phiên.",
     "othersRevoked": "Đã đăng xuất tất cả thiết bị khác."
+  },
+  "teams": {
+    "title": "Cai dat nhom",
+    "subtitle": "Quan ly nhom dang chon, thanh vien, vai tro va loi moi.",
+    "activeTeam": "Nhom dang dung",
+    "newTeam": "Nhom moi",
+    "newTeamPlaceholder": "Ten nhom",
+    "create": "Tao nhom",
+    "createdToast": "Da tao nhom.",
+    "renameTitle": "Thong tin chung",
+    "nameLabel": "Ten nhom",
+    "slugLabel": "Slug nhom",
+    "saveChanges": "Luu thay doi",
+    "savedToast": "Da luu cai dat nhom.",
+    "membersTitle": "Thanh vien",
+    "roleOwner": "Chu so huu",
+    "roleAdmin": "Quan tri",
+    "roleMember": "Thanh vien",
+    "removeMember": "Xoa",
+    "memberRemovedToast": "Da xoa thanh vien.",
+    "roleUpdatedToast": "Da cap nhat vai tro.",
+    "invitesTitle": "Loi moi",
+    "inviteEmailLabel": "Dia chi email",
+    "inviteRoleLabel": "Vai tro",
+    "sendInvite": "Gui loi moi",
+    "inviteSentToast": "Da gui loi moi.",
+    "revokeInvite": "Thu hoi",
+    "inviteRevokedToast": "Da thu hoi loi moi.",
+    "noInvites": "Khong co loi moi dang cho.",
+    "dangerTitle": "Vung nguy hiem",
+    "leaveTeam": "Roi nhom",
+    "leftToast": "Ban da roi nhom.",
+    "deleteTeam": "Xoa nhom",
+    "deletedToast": "Da xoa nhom.",
+    "personalNote": "Khong the roi hoac xoa nhom ca nhan."
+  },
+  "invites": {
+    "title": "Chap nhan loi moi nhom",
+    "subtitle": "Tham gia nhom bang lien ket loi moi.",
+    "accepting": "Dang chap nhan loi moi...",
+    "accepted": "Ban da tham gia {name}!",
+    "missingToken": "Thieu ma loi moi.",
+    "signInPrompt": "Dang nhap bang email duoc moi de chap nhan loi moi nay.",
+    "goToTeam": "Di den cai dat nhom",
+    "goToSignIn": "Dang nhap"
   }
 }

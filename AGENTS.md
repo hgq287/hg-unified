@@ -85,3 +85,22 @@ If you build a feature by hand, follow the `posts` pattern in this order:
 - `backend/go.mod` is the single source of truth for the Go version. Run `./scripts/check-go-version.sh` whenever updating Go.
 - Auth endpoints use httpOnly `hg_refresh_token` cookies scoped to `/v1/auth` with `X-CSRF-Token` double-submit checks for browsers, and still accept JSON body refresh tokens for non-browser clients.
 - Password reset, email verification, and social OAuth providers live in `backend/internal/usecase/auth/` and `backend/internal/platform/mailer/`.
+
+## Multi-tenant team scoping
+
+- Every user gets a personal team on signup (including social sign-in, `cmd/seed`, and `cmd/createadmin`).
+- Active team is selected via the `X-Team-ID` HTTP header or `x-team-id` gRPC metadata. When absent, the middleware defaults to the user's personal team.
+- Team-scoped repositories require a `domain.TeamScope` value type argument on every query so a handler or use case cannot accidentally skip the `team_id` filter.
+- Platform roles (`admin`, `member`) stay separate from team roles (`owner`, `admin`, `member`).
+- Generated features from `scripts/gen-feature.sh` are team-scoped by default, with a `team_id` column, `domain.TeamScope` repository methods, `requireTeam` HTTP middleware, and a cross-team isolation unit test.
+
+## File uploads and adding a new upload purpose
+
+- Object storage lives behind `internal/platform/storage.Driver` (`PresignPut`, `PresignGet`, `Head`, `Delete`).
+- Production uses S3 or MinIO configured by `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_USE_PATH_STYLE`.
+- `cmd/mock` and tests use `storage.MemoryDriver` mounted at `/mock-storage/` so signed PUT and GET uploads work end to end without MinIO.
+- To add a new upload purpose:
+  1. Add a constant and `PurposeRule` entry (allowed MIME types and max byte size) to `DefaultPurposeRules` in `backend/internal/usecase/upload/service.go`.
+  2. Add the new purpose value to the `/v1/uploads` enum in `contracts/openapi.yaml` and run `npm run api:gen` in `hgunified-web`.
+  3. Reference the uploaded file's ID from your domain table once `POST /v1/uploads/{id}/complete` marks it `ready`.
+  4. Stale `pending` uploads older than 24 hours are removed automatically by the `uploads.cleanup` background worker job.

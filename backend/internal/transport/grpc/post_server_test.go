@@ -13,6 +13,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
 	grpctransport "github.com/hgq287/hg-unified/backend/internal/transport/grpc"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -31,9 +32,10 @@ func TestPostServiceGRPC(t *testing.T) {
 		t.Fatalf("jwt: %v", err)
 	}
 	postSvc := postuc.NewService(store.PostRepo())
+	teamSvc := teamuc.NewService(store.TeamRepo(), store)
 
 	lis := bufconn.Listen(1024 * 1024)
-	srv := grpctransport.NewServer(jwt, postSvc)
+	srv := grpctransport.NewServer(jwt, postSvc, teamSvc)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(func() {
 		srv.Stop()

@@ -15,15 +15,50 @@ type UserRepository interface {
 	UpdateRole(ctx context.Context, id, role string, updatedAt time.Time) (User, error)
 	UpdatePassword(ctx context.Context, id, passwordHash string, updatedAt time.Time) error
 	MarkEmailVerified(ctx context.Context, id string, verifiedAt time.Time) (User, error)
+	UpdateAvatar(ctx context.Context, id, avatarFileID string, updatedAt time.Time) (User, error)
 }
 
-// PostRepository manages post storage.
+// PostRepository manages post storage with explicit TeamScope for every team-scoped operation.
 type PostRepository interface {
-	Create(ctx context.Context, post Post) (Post, error)
+	Create(ctx context.Context, scope TeamScope, post Post) (Post, error)
 	FindByID(ctx context.Context, id string) (Post, error)
-	List(ctx context.Context, filter PostFilter) ([]Post, int, error)
-	Update(ctx context.Context, post Post) (Post, error)
+	FindByIDInTeam(ctx context.Context, scope TeamScope, id string) (Post, error)
+	ListPublic(ctx context.Context, filter PostFilter) ([]Post, int, error)
+	ListByTeam(ctx context.Context, scope TeamScope, filter PostFilter) ([]Post, int, error)
+	Update(ctx context.Context, scope TeamScope, post Post) (Post, error)
+	Delete(ctx context.Context, scope TeamScope, id string) error
+}
+
+// TeamRepository manages teams, memberships, and invites.
+type TeamRepository interface {
+	Create(ctx context.Context, team Team, ownerMember TeamMember) (Team, error)
+	FindByID(ctx context.Context, id string) (Team, error)
+	FindPersonalByUser(ctx context.Context, userID string) (Team, error)
+	ListByUser(ctx context.Context, userID string) ([]Team, error)
+	Update(ctx context.Context, team Team) (Team, error)
 	Delete(ctx context.Context, id string) error
+	GetMember(ctx context.Context, teamID, userID string) (TeamMember, error)
+	AddMember(ctx context.Context, member TeamMember) error
+	UpdateMemberRole(ctx context.Context, teamID, userID, role string, updatedAt time.Time) (TeamMember, error)
+	RemoveMember(ctx context.Context, teamID, userID string) error
+	ListMembers(ctx context.Context, teamID string) ([]TeamMemberWithUser, error)
+	CountOwners(ctx context.Context, teamID string) (int, error)
+	CreateInvite(ctx context.Context, invite TeamInvite) (TeamInvite, error)
+	ListPendingInvites(ctx context.Context, teamID string, now time.Time) ([]TeamInvite, error)
+	FindInviteByHash(ctx context.Context, tokenHash string) (TeamInvite, error)
+	MarkInviteAccepted(ctx context.Context, inviteID string, acceptedAt time.Time) error
+	RevokeInvite(ctx context.Context, teamID, inviteID string, revokedAt time.Time) error
+}
+
+// FileRepository manages uploaded file metadata with explicit TeamScope for tenant isolation.
+type FileRepository interface {
+	Create(ctx context.Context, scope TeamScope, file StoredFile) (StoredFile, error)
+	FindByID(ctx context.Context, scope TeamScope, id string) (StoredFile, error)
+	FindByIDAnyTeam(ctx context.Context, id string) (StoredFile, error)
+	MarkReady(ctx context.Context, scope TeamScope, id string, sizeBytes int64, contentType string, updatedAt time.Time) (StoredFile, error)
+	Delete(ctx context.Context, scope TeamScope, id string) error
+	ListStalePending(ctx context.Context, olderThan time.Time, limit int) ([]StoredFile, error)
+	DeleteByID(ctx context.Context, id string) error
 }
 
 // AuditLogRepository manages security and activity audit records.

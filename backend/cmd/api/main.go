@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/logger"
 	"github.com/hgq287/hg-unified/backend/internal/platform/postgres"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/platform/storage"
 	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	pgrepo "github.com/hgq287/hg-unified/backend/internal/repository/postgres"
 	grpctransport "github.com/hgq287/hg-unified/backend/internal/transport/grpc"
@@ -22,6 +24,8 @@ import (
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
+	uploaduc "github.com/hgq287/hg-unified/backend/internal/usecase/upload"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 	// +gen:feature-imports
 )
@@ -96,13 +100,43 @@ func main() {
 	jobRepo := pgrepo.NewJobRepository(pool)
 	authTokenRepo := pgrepo.NewAuthTokenRepository(pool)
 	identityRepo := pgrepo.NewUserIdentityRepository(pool)
+	teamRepo := pgrepo.NewTeamRepository(pool)
+	fileRepo := pgrepo.NewFileRepository(pool)
+
+	var storageDriver storage.Driver
+	var mockStorageHandler http.Handler
+	if cfg.S3Endpoint != "" {
+		drv, s3Err := storage.NewS3Driver(storage.S3Config{
+			Endpoint:       cfg.S3Endpoint,
+			PublicEndpoint: cfg.S3PublicEndpoint,
+			Region:         cfg.S3Region,
+			Bucket:         cfg.S3Bucket,
+			AccessKey:      cfg.S3AccessKey,
+			SecretKey:      cfg.S3SecretKey,
+			UsePathStyle:   cfg.S3UsePathStyle,
+		})
+		if s3Err != nil {
+			log.Error("failed to initialize S3 storage", "error", s3Err)
+			os.Exit(1)
+		}
+		storageDriver = drv
+	} else {
+		memDrv := storage.NewMemoryDriver(strings.TrimRight(cfg.AppAPIURL, "/"))
+		storageDriver = memDrv
+		mockStorageHandler = memDrv
+		log.Warn("S3_ENDPOINT is empty; using in-memory storage mounted at /mock-storage")
+	}
 
 	auditSvc := audituc.NewService(auditRepo, log)
+	teamSvc := teamuc.NewService(teamRepo, userRepo).WithAudit(auditSvc).WithJobs(jobRepo)
+	uploadSvc := uploaduc.NewService(fileRepo, storageDriver).WithAudit(auditSvc)
 	authSvc := authuc.NewService(userRepo, tokenRepo, oauthRepo, jwtManager, cfg.RefreshTokenTTL).
 		WithAudit(auditSvc).
 		WithJobs(jobRepo).
 		WithAuthTokens(authTokenRepo).
 		WithIdentities(identityRepo).
+		WithTeams(teamSvc).
+		WithUploads(uploadSvc).
 		WithRequireEmailVerification(cfg.RequireEmailVerification)
 	if cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "" {
 		authSvc.WithSocialProvider(authuc.NewGoogleProvider(cfg.GoogleClientID, cfg.GoogleClientSecret))
@@ -110,7 +144,7 @@ func main() {
 	if cfg.GitHubClientID != "" && cfg.GitHubClientSecret != "" {
 		authSvc.WithSocialProvider(authuc.NewGitHubProvider(cfg.GitHubClientID, cfg.GitHubClientSecret))
 	}
-	userSvc := useruc.NewService(userRepo).WithAudit(auditSvc)
+	userSvc := useruc.NewService(userRepo).WithAudit(auditSvc).WithUploads(uploadSvc)
 	postSvc := postuc.NewService(postRepo).WithAudit(auditSvc).WithCache(cacheStore)
 	// +gen:feature-api-wiring
 
@@ -121,6 +155,9 @@ func main() {
 		UserService:        userSvc,
 		PostService:        postSvc,
 		AuditService:       auditSvc,
+		TeamService:        teamSvc,
+		UploadService:      uploadSvc,
+		MockStorage:        mockStorageHandler,
 		// +gen:feature-router-wire
 		CacheStore:         cacheStore,
 		Metrics:            metrics,
@@ -144,7 +181,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	grpcServer := grpctransport.NewServer(jwtManager, postSvc)
+	grpcServer := grpctransport.NewServer(jwtManager, postSvc, teamSvc)
 	grpcLis, err := net.Listen("tcp", cfg.GRPCAddr())
 	if err != nil {
 		log.Error("failed to listen for grpc", "addr", cfg.GRPCAddr(), "error", err)

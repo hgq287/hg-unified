@@ -11,6 +11,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/logger"
 	"github.com/hgq287/hg-unified/backend/internal/platform/mailer"
 	"github.com/hgq287/hg-unified/backend/internal/platform/postgres"
+	"github.com/hgq287/hg-unified/backend/internal/platform/storage"
 	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	pgrepo "github.com/hgq287/hg-unified/backend/internal/repository/postgres"
 	"github.com/hgq287/hg-unified/backend/internal/worker"
@@ -53,6 +54,25 @@ func main() {
 	tokenRepo := pgrepo.NewRefreshTokenRepository(pool)
 	authTokenRepo := pgrepo.NewAuthTokenRepository(pool)
 	oauthRepo := pgrepo.NewOAuthRepository(pool)
+	fileRepo := pgrepo.NewFileRepository(pool)
+
+	var storageDriver storage.Driver
+	if cfg.S3Endpoint != "" {
+		drv, s3Err := storage.NewS3Driver(storage.S3Config{
+			Endpoint:       cfg.S3Endpoint,
+			PublicEndpoint: cfg.S3PublicEndpoint,
+			Region:         cfg.S3Region,
+			Bucket:         cfg.S3Bucket,
+			AccessKey:      cfg.S3AccessKey,
+			SecretKey:      cfg.S3SecretKey,
+			UsePathStyle:   cfg.S3UsePathStyle,
+		})
+		if s3Err != nil {
+			log.Error("failed to initialize S3 storage in worker", "error", s3Err)
+			os.Exit(1)
+		}
+		storageDriver = drv
+	}
 
 	var mailSender mailer.Mailer
 	if cfg.SMTPHost != "" {
@@ -84,6 +104,8 @@ func main() {
 		Tokens:     tokenRepo,
 		AuthTokens: authTokenRepo,
 		OAuth:      oauthRepo,
+		Files:      fileRepo,
+		Storage:    storageDriver,
 	})
 
 	log.Info("background worker started",

@@ -147,3 +147,8 @@ To open the repo in a preconfigured dev container (Go, Node 22, Postgres, and Ai
 - Social sign-in: Google and GitHub OAuth2 with PKCE and state cookie (`GET /v1/auth/providers`, `GET /v1/auth/oauth/{provider}/start`, `GET /v1/auth/oauth/{provider}/callback`). Enabled only when client ID and secret are set, and faked automatically in `cmd/mock`.
 - Sessions: `GET /v1/auth/sessions`, `DELETE /v1/auth/sessions/{id}`, and `POST /v1/auth/sessions/revoke-others`, backed by a Security page in the web app.
 - Mailer: dev log mailer by default, SMTP mailer via worker jobs, and Mailpit included in `docker-compose.yml` (SMTP on port 1025, web UI on port 8025).
+
+## Teams and File Uploads
+
+- **Multi-tenant teams**: Every account gets a personal team on signup. Users can create shared teams, invite teammates by email with single-use 7-day tokens, manage `owner`, `admin`, and `member` roles, and switch teams via the sidebar or `X-Team-ID` header (`x-team-id` in gRPC). Team-scoped repositories require a `domain.TeamScope` value to prevent cross-team leaks.
+- **S3 file uploads and avatars**: Clients request a 5-minute signed PUT URL from `POST /v1/uploads`, upload directly to S3 or MinIO (or `/mock-storage/` on `cmd/mock`), verify via `POST /v1/uploads/{id}/complete`, and attach avatars via `PATCH /v1/users/me/avatar`. Local Docker Compose includes MinIO on ports 9000 (API) and 9001 (console) with automatic bucket setup and CORS.

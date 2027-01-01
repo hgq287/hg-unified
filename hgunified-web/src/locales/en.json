@@ -7,7 +7,8 @@
     "darkMode": "Dark mode",
     "lightMode": "Light mode",
     "language": "Language",
-    "security": "Security"
+    "security": "Security",
+    "team": "Team Settings"
   },
   "auth": {
     "signInTitle": "Sign in",
@@ -68,7 +69,16 @@
     "title": "Profile",
     "subtitle": "Update your display name and email address.",
     "save": "Save changes",
-    "savedToast": "Profile saved."
+    "savedToast": "Profile saved.",
+    "avatarTitle": "Profile Picture",
+    "avatarHelp": "PNG, JPEG, or WebP up to 2 MB.",
+    "chooseImage": "Choose image",
+    "uploadAvatar": "Upload and save avatar",
+    "removeAvatar": "Remove avatar",
+    "avatarSavedToast": "Avatar updated.",
+    "avatarRemovedToast": "Avatar removed.",
+    "avatarTypeError": "Please select a PNG, JPEG, or WebP image.",
+    "avatarSizeError": "Image must be 2 MB or smaller."
   },
   "posts": {
     "title": "Posts",
@@ -101,5 +111,50 @@
     "noSessionsDesc": "Sign in to start a session.",
     "sessionRevoked": "Session signed out.",
     "othersRevoked": "Signed out all other devices."
+  },
+  "teams": {
+    "title": "Team Settings",
+    "subtitle": "Manage your active team, members, roles, and pending invites.",
+    "activeTeam": "Active team",
+    "newTeam": "New team",
+    "newTeamPlaceholder": "Team name",
+    "create": "Create team",
+    "createdToast": "Team created.",
+    "renameTitle": "General",
+    "nameLabel": "Team name",
+    "slugLabel": "Team slug",
+    "saveChanges": "Save changes",
+    "savedToast": "Team settings saved.",
+    "membersTitle": "Members",
+    "roleOwner": "Owner",
+    "roleAdmin": "Admin",
+    "roleMember": "Member",
+    "removeMember": "Remove",
+    "memberRemovedToast": "Member removed.",
+    "roleUpdatedToast": "Member role updated.",
+    "invitesTitle": "Invites",
+    "inviteEmailLabel": "Email address",
+    "inviteRoleLabel": "Role",
+    "sendInvite": "Send invite",
+    "inviteSentToast": "Invite sent.",
+    "revokeInvite": "Revoke",
+    "inviteRevokedToast": "Invite revoked.",
+    "noInvites": "No pending invites.",
+    "dangerTitle": "Danger Zone",
+    "leaveTeam": "Leave team",
+    "leftToast": "You left the team.",
+    "deleteTeam": "Delete team",
+    "deletedToast": "Team deleted.",
+    "personalNote": "Personal teams cannot be left or deleted."
+  },
+  "invites": {
+    "title": "Accept Team Invite",
+    "subtitle": "Join the team using your invite link.",
+    "accepting": "Accepting invite...",
+    "accepted": "You joined {name}!",
+    "missingToken": "Invite token is missing.",
+    "signInPrompt": "Sign in with the invited email address to accept this invite.",
+    "goToTeam": "Go to team settings",
+    "goToSignIn": "Sign in"
   }
 }

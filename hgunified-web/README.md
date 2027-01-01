@@ -43,3 +43,9 @@ Edit `.env.local`:
 - Access tokens are kept in memory only and are never written to localStorage.
 - Refresh tokens live in an httpOnly `hg_refresh_token` cookie scoped to `/v1/auth` with `SameSite=Lax` (so OAuth redirects work cleanly).
 - Browser calls to `/v1/auth/refresh` and `/v1/auth/signout` send the `X-CSRF-Token` header from the `hg_csrf_token` cookie and use `credentials: "include"`.
+
+## Teams and Avatar Uploads
+
+- **Team switcher**: The sidebar loads your teams into Pinia (`useTeamStore`), persists the selected team ID, and sends `X-Team-ID` automatically from `apiClient`.
+- **Team settings and invites**: Manage team name, members, roles, invites, leaving, and deleting at `/team`. Accept invite links at `/invites/accept?token=...`.
+- **Profile avatar**: Pick a PNG, JPEG, or WebP image (up to 2 MB) on `/profile` to preview, upload with progress to the signed URL, and display in the sidebar.

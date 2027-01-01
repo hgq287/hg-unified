@@ -16,6 +16,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/cache"
 	"github.com/hgq287/hg-unified/backend/internal/platform/logger"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/platform/storage"
 	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
 	grpctransport "github.com/hgq287/hg-unified/backend/internal/transport/grpc"
@@ -23,6 +24,8 @@ import (
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
+	uploaduc "github.com/hgq287/hg-unified/backend/internal/usecase/upload"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 	// +gen:feature-imports
 )
@@ -62,15 +65,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	appAPIURL := envOr("APP_API_URL", "http://127.0.0.1:"+port)
+	memStorage := storage.NewMemoryDriver(strings.TrimRight(appAPIURL, "/"))
 	auditSvc := audituc.NewService(store.AuditRepo(), log)
+	teamSvc := teamuc.NewService(store.TeamRepo(), store).WithAudit(auditSvc).WithJobs(store.JobRepo())
+	uploadSvc := uploaduc.NewService(store.FileRepo(), memStorage).WithAudit(auditSvc)
 	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwtManager, 7*24*time.Hour).
 		WithAudit(auditSvc).
 		WithJobs(store.JobRepo()).
 		WithAuthTokens(store.AuthTokenRepo()).
 		WithIdentities(store.IdentityRepo()).
+		WithTeams(teamSvc).
+		WithUploads(uploadSvc).
 		WithSocialProvider(authuc.NewMockSocialProvider("google")).
 		WithSocialProvider(authuc.NewMockSocialProvider("github"))
-	userSvc := useruc.NewService(store).WithAudit(auditSvc)
+	userSvc := useruc.NewService(store).WithAudit(auditSvc).WithUploads(uploadSvc)
 	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc).WithCache(cacheStore)
 	// +gen:feature-mock-wiring
 
@@ -81,6 +90,8 @@ func main() {
 		UserService:        userSvc,
 		PostService:        postSvc,
 		AuditService:       auditSvc,
+		TeamService:        teamSvc,
+		UploadService:      uploadSvc,
 		// +gen:feature-router-wire
 		CacheStore:         cacheStore,
 		Metrics:            metrics,
@@ -94,8 +105,9 @@ func main() {
 		RefreshTokenTTL:        7 * 24 * time.Hour,
 		AuthRateLimitPerMinute: 60,
 		AppWebURL:              envOr("APP_WEB_URL", "http://localhost:5173"),
-		AppAPIURL:              envOr("APP_API_URL", "http://127.0.0.1:"+port),
+		AppAPIURL:              appAPIURL,
 		MockOutbox:             store.ListJobs,
+		MockStorage:            memStorage,
 	})
 
 	httpServer := &http.Server{
@@ -104,7 +116,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	grpcServer := grpctransport.NewServer(jwtManager, postSvc)
+	grpcServer := grpctransport.NewServer(jwtManager, postSvc, teamSvc)
 	grpcLis, err := net.Listen("tcp", ":"+grpcPort)
 	if err != nil {
 		log.Error("failed to listen for mock grpc", "port", grpcPort, "error", err)

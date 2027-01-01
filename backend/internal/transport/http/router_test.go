@@ -13,12 +13,15 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/cache"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
+	"github.com/hgq287/hg-unified/backend/internal/platform/storage"
 	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
 	"github.com/hgq287/hg-unified/backend/internal/repository/memory"
 	httptransport "github.com/hgq287/hg-unified/backend/internal/transport/http"
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
+	uploaduc "github.com/hgq287/hg-unified/backend/internal/usecase/upload"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 )
 
@@ -39,15 +42,20 @@ func newTestRouter(t *testing.T, mockMode bool, rateLimit int) http.Handler {
 		t.Fatalf("jwt: %v", err)
 	}
 	cacheStore := cache.NewMemoryStore()
+	memStorage := storage.NewMemoryDriver("http://example.com")
 	auditSvc := audituc.NewService(store.AuditRepo(), nil)
+	teamSvc := teamuc.NewService(store.TeamRepo(), store).WithAudit(auditSvc).WithJobs(store.JobRepo())
+	uploadSvc := uploaduc.NewService(store.FileRepo(), memStorage).WithAudit(auditSvc)
 	authSvc := authuc.NewService(store, store.TokenRepo(), store.OAuthRepo(), jwt, 24*time.Hour).
 		WithAudit(auditSvc).
 		WithJobs(store.JobRepo()).
 		WithAuthTokens(store.AuthTokenRepo()).
 		WithIdentities(store.IdentityRepo()).
+		WithTeams(teamSvc).
+		WithUploads(uploadSvc).
 		WithSocialProvider(authuc.NewMockSocialProvider("google")).
 		WithSocialProvider(authuc.NewMockSocialProvider("github"))
-	userSvc := useruc.NewService(store).WithAudit(auditSvc)
+	userSvc := useruc.NewService(store).WithAudit(auditSvc).WithUploads(uploadSvc)
 	postSvc := postuc.NewService(store.PostRepo()).WithAudit(auditSvc).WithCache(cacheStore)
 
 	return httptransport.NewRouter(httptransport.RouterOptions{
@@ -56,6 +64,8 @@ func newTestRouter(t *testing.T, mockMode bool, rateLimit int) http.Handler {
 		UserService:        userSvc,
 		PostService:        postSvc,
 		AuditService:       auditSvc,
+		TeamService:        teamSvc,
+		UploadService:      uploadSvc,
 		CacheStore:         cacheStore,
 		Metrics:            telemetry.NewMetrics(),
 		AllowedOrigins:     []string{"http://localhost:5173"},
@@ -63,6 +73,7 @@ func newTestRouter(t *testing.T, mockMode bool, rateLimit int) http.Handler {
 		MockMode:           mockMode,
 		AppWebURL:          "http://localhost:5173",
 		MockOutbox:         store.ListJobs,
+		MockStorage:        memStorage,
 	})
 }
 
@@ -164,12 +175,12 @@ func TestFullHTTPFlow(t *testing.T) {
 		t.Fatalf("expected 422, got %d", badPostRec.Code)
 	}
 
-	// 5. Ownership check returns 403 when editing Alex's seeded post
+	// 5. Cross-team isolation returns 404 when editing Alex's post from DemoUser's team
 	forbidRec := doJSON(t, router, http.MethodPut, "/v1/posts/aaaa4444-4444-4444-8444-444444444444", map[string]any{
 		"title": "Not Allowed",
 	}, authHeader)
-	if forbidRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d", forbidRec.Code)
+	if forbidRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-team edit, got %d", forbidRec.Code)
 	}
 
 	// 6. OAuth authorize + token exchange
@@ -649,5 +660,129 @@ func TestFullAuthHTTPEndpoints(t *testing.T) {
 	router.ServeHTTP(sessRec, sessReq)
 	if sessRec.Code != http.StatusOK || !strings.Contains(sessRec.Body.String(), `"current":true`) {
 		t.Fatalf("GET /v1/auth/sessions failed: %d %s", sessRec.Code, sessRec.Body.String())
+	}
+}
+
+func TestHTTPTeamsCrossTeamIsolationAndUploads(t *testing.T) {
+	router := newTestRouter(t, true, 1000)
+
+	adminTok, _ := signInHelper(t, router, memory.AdminUserEmail, memory.AdminUserPassword)
+	secondTok, _ := signInHelper(t, router, memory.SecondUserEmail, memory.SecondUserPass)
+
+	// 1. Admin creates Team Alpha
+	rec := doJSON(t, router, http.MethodPost, "/v1/teams", map[string]string{"name": "Team Alpha"}, map[string]string{
+		"Authorization": "Bearer " + adminTok,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create team failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var teamEnv struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &teamEnv)
+	teamAlphaID := teamEnv.Data.ID
+
+	// 2. Non-member gets 403 when passing X-Team-ID for Team Alpha
+	rec = doJSON(t, router, http.MethodGet, "/v1/posts/mine", nil, map[string]string{
+		"Authorization": "Bearer " + secondTok,
+		"X-Team-ID":     teamAlphaID,
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-member X-Team-ID, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Unknown team id returns 404
+	rec = doJSON(t, router, http.MethodGet, "/v1/posts/mine", nil, map[string]string{
+		"Authorization": "Bearer " + secondTok,
+		"X-Team-ID":     "team-missing",
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown X-Team-ID, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Admin creates a draft post in Team Alpha; SecondUser in their own team gets 404 on update/delete
+	rec = doJSON(t, router, http.MethodPost, "/v1/posts", map[string]any{
+		"title":     "Alpha Internal Draft",
+		"content":   "Confidential",
+		"published": false,
+	}, map[string]string{
+		"Authorization": "Bearer " + adminTok,
+		"X-Team-ID":     teamAlphaID,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create post in Team Alpha failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var postEnv struct {
+		Data struct {
+			ID     string `json:"id"`
+			TeamID string `json:"team_id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &postEnv)
+	if postEnv.Data.TeamID != teamAlphaID {
+		t.Fatalf("expected post team_id %q, got %q", teamAlphaID, postEnv.Data.TeamID)
+	}
+
+	rec = doJSON(t, router, http.MethodPut, "/v1/posts/"+postEnv.Data.ID, map[string]any{
+		"title": "Cross-Team Tamper",
+	}, map[string]string{
+		"Authorization": "Bearer " + secondTok,
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-team update, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Avatar upload end-to-end via mock storage
+	payload := []byte("png-avatar-bytes")
+	rec = doJSON(t, router, http.MethodPost, "/v1/uploads", map[string]any{
+		"purpose":      "avatar",
+		"content_type": "image/png",
+		"size_bytes":   len(payload),
+	}, map[string]string{
+		"Authorization": "Bearer " + adminTok,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("start upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var upEnv struct {
+		Data struct {
+			File struct {
+				ID string `json:"id"`
+			} `json:"file"`
+			Upload struct {
+				URL     string            `json:"url"`
+				Headers map[string]string `json:"headers"`
+			} `json:"upload"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &upEnv)
+
+	putPath := strings.TrimPrefix(upEnv.Data.Upload.URL, "http://example.com")
+	putReq := httptest.NewRequest(http.MethodPut, putPath, bytes.NewReader(payload))
+	for k, v := range upEnv.Data.Upload.Headers {
+		putReq.Header.Set(k, v)
+	}
+	putRec := httptest.NewRecorder()
+	router.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("signed PUT to mock-storage failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	rec = doJSON(t, router, http.MethodPost, "/v1/uploads/"+upEnv.Data.File.ID+"/complete", nil, map[string]string{
+		"Authorization": "Bearer " + adminTok,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, router, http.MethodPatch, "/v1/users/me/avatar", map[string]string{
+		"file_id": upEnv.Data.File.ID,
+	}, map[string]string{
+		"Authorization": "Bearer " + adminTok,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/mock-storage/") {
+		t.Fatalf("set avatar failed: %d %s", rec.Code, rec.Body.String())
 	}
 }

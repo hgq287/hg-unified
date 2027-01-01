@@ -12,6 +12,7 @@ import (
 
 	"github.com/hgq287/hg-unified/backend/internal/domain"
 	"github.com/hgq287/hg-unified/backend/internal/platform/mailer"
+	"github.com/hgq287/hg-unified/backend/internal/platform/storage"
 )
 
 const (
@@ -19,6 +20,8 @@ const (
 	JobKindEmailPasswordReset = "email.password_reset"
 	JobKindEmailVerify        = "email.verify"
 	JobKindWebhook            = "webhook.deliver"
+	JobKindEmailTeamInvite    = "email.team_invite"
+	JobKindUploadsCleanup     = "uploads.cleanup"
 	JobKindTokenCleanup       = "token.cleanup"
 )
 
@@ -27,6 +30,16 @@ type WelcomeEmailPayload struct {
 	UserID string `json:"user_id"`
 	Email  string `json:"email"`
 	Name   string `json:"name"`
+}
+
+// TeamInviteEmailPayload is stored in background_jobs.payload for team invite emails.
+type TeamInviteEmailPayload struct {
+	InviteID string `json:"invite_id"`
+	TeamID   string `json:"team_id"`
+	TeamName string `json:"team_name"`
+	Email    string `json:"email"`
+	Role     string `json:"role"`
+	Token    string `json:"token"`
 }
 
 // AuthEmailPayload is stored in background_jobs.payload for password reset and email verify emails.
@@ -53,6 +66,8 @@ type HandlerDeps struct {
 	Tokens     domain.RefreshTokenRepository
 	AuthTokens domain.AuthTokenRepository
 	OAuth      domain.OAuthRepository
+	Files      domain.FileRepository
+	Storage    storage.Driver
 }
 
 // RegisterDefaultHandlers registers email, webhook, and token cleanup handlers on the runner.
@@ -67,6 +82,8 @@ func RegisterDefaultHandlers(runner *Runner, deps HandlerDeps) {
 	runner.Register(JobKindEmailPasswordReset, NewPasswordResetEmailHandler(deps.Mailer, deps.WebURL))
 	runner.Register(JobKindEmailVerify, NewVerifyEmailHandler(deps.Mailer, deps.WebURL))
 	runner.Register(JobKindWebhook, NewWebhookHandler(nil))
+	runner.Register(JobKindEmailTeamInvite, NewTeamInviteEmailHandler(deps.Mailer, deps.WebURL))
+	runner.Register(JobKindUploadsCleanup, NewUploadsCleanupHandler(deps.Logger, deps.Files, deps.Storage))
 	runner.Register(JobKindTokenCleanup, NewTokenCleanupHandler(deps.Logger, deps.Tokens, deps.AuthTokens, deps.OAuth))
 }
 
@@ -187,6 +204,50 @@ func NewTokenCleanupHandler(log *slog.Logger, tokens domain.RefreshTokenReposito
 			"removed_auth_tokens", removedAuthTokens,
 			"removed_auth_codes", removedCodes,
 		)
+		return nil
+	}
+}
+
+// NewTeamInviteEmailHandler renders and delivers a team invite email via the configured Mailer.
+func NewTeamInviteEmailHandler(m mailer.Mailer, webURL string) HandlerFunc {
+	return func(ctx context.Context, payload []byte) error {
+		var p TeamInviteEmailPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return fmt.Errorf("invalid team invite email payload: %w", err)
+		}
+		if strings.TrimSpace(p.Email) == "" || strings.TrimSpace(p.Token) == "" {
+			return fmt.Errorf("team invite email payload is missing email or token")
+		}
+		return m.Send(ctx, mailer.TeamInviteMessage(p.Email, p.TeamName, p.Role, webURL, p.Token))
+	}
+}
+
+// NewUploadsCleanupHandler removes pending file uploads older than 24 hours and their storage objects.
+func NewUploadsCleanupHandler(log *slog.Logger, files domain.FileRepository, drv storage.Driver) HandlerFunc {
+	if log == nil {
+		log = slog.Default()
+	}
+	return func(ctx context.Context, _ []byte) error {
+		if files == nil {
+			return nil
+		}
+		cutoff := time.Now().UTC().Add(-24 * time.Hour)
+		stale, err := files.ListStalePending(ctx, cutoff, 100)
+		if err != nil {
+			return err
+		}
+		removed := 0
+		for _, f := range stale {
+			if drv != nil {
+				_ = drv.Delete(ctx, f.StorageKey)
+			}
+			if err := files.DeleteByID(ctx, f.ID); err == nil {
+				removed++
+			}
+		}
+		if removed > 0 {
+			log.Info("cleaned up stale pending uploads", "count", removed)
+		}
 		return nil
 	}
 }

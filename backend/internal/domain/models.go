@@ -21,6 +21,8 @@ type User struct {
 	Role         string    `json:"role"`
 	PasswordHash    string     `json:"-"`
 	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty"`
+	AvatarFileID    string     `json:"-"`
+	AvatarURL       string     `json:"avatar_url,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -37,6 +39,7 @@ type Post struct {
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
 	Published bool      `json:"published"`
+	TeamID    string    `json:"team_id"`
 	AuthorID  string    `json:"author_id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -49,6 +52,7 @@ type PostFilter struct {
 	Published *bool
 	Search    string
 	AuthorID  string
+	TeamID    string
 }
 
 // AuditLog records an important security or data change event.

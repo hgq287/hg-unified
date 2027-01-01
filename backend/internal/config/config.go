@@ -48,6 +48,13 @@ type Config struct {
 	GoogleClientSecret       string
 	GitHubClientID           string
 	GitHubClientSecret       string
+	S3Endpoint               string
+	S3PublicEndpoint         string
+	S3Region                 string
+	S3Bucket                 string
+	S3AccessKey              string
+	S3SecretKey              string
+	S3UsePathStyle           bool
 	OpenAPIPath              string
 	EnableDocs               bool
 	RedisURL                 string
@@ -127,6 +134,10 @@ func loadRaw() (Config, []string) {
 	if err != nil {
 		parseErrs = append(parseErrs, err.Error())
 	}
+	s3PathStyle, err := parseEnvBool("S3_USE_PATH_STYLE", true)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
 	enableDocs, err := parseEnvBool("ENABLE_DOCS", appEnv != "production")
 	if err != nil {
 		parseErrs = append(parseErrs, err.Error())
@@ -174,6 +185,13 @@ func loadRaw() (Config, []string) {
 		GoogleClientSecret:       strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
 		GitHubClientID:           strings.TrimSpace(os.Getenv("GITHUB_CLIENT_ID")),
 		GitHubClientSecret:       strings.TrimSpace(os.Getenv("GITHUB_CLIENT_SECRET")),
+		S3Endpoint:               strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		S3PublicEndpoint:         strings.TrimSpace(os.Getenv("S3_PUBLIC_ENDPOINT")),
+		S3Region:                 envOr("S3_REGION", "us-east-1"),
+		S3Bucket:                 envOr("S3_BUCKET", "hg-unified"),
+		S3AccessKey:              strings.TrimSpace(os.Getenv("S3_ACCESS_KEY")),
+		S3SecretKey:              strings.TrimSpace(os.Getenv("S3_SECRET_KEY")),
+		S3UsePathStyle:           s3PathStyle,
 		OpenAPIPath:              openAPIPath,
 		EnableDocs:               enableDocs,
 		RedisURL:                 strings.TrimSpace(os.Getenv("REDIS_URL")),

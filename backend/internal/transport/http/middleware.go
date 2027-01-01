@@ -20,6 +20,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/reqmeta"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	"github.com/hgq287/hg-unified/backend/internal/platform/telemetry"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -34,6 +35,8 @@ const (
 	ctxKeyUserID    ctxKey = "user_id"
 	ctxKeyUserRole  ctxKey = "user_role"
 	ctxKeySessionID ctxKey = "session_id"
+	ctxKeyTeamID    ctxKey = "team_id"
+	ctxKeyTeamRole  ctxKey = "team_role"
 )
 
 // RequestIDFromContext returns the request ID stored by requestIDMiddleware.
@@ -58,6 +61,22 @@ func UserRoleFromContext(ctx context.Context) string {
 		return v
 	}
 	return domain.RoleMember
+}
+
+// TeamScopeFromContext returns the verified active TeamScope stored by requireTeam or optionalTeam.
+func TeamScopeFromContext(ctx context.Context) domain.TeamScope {
+	if v, ok := ctx.Value(ctxKeyTeamID).(string); ok && v != "" {
+		return domain.MustTeamScope(v)
+	}
+	return domain.TeamScope{}
+}
+
+// TeamRoleFromContext returns the caller's role in the active team.
+func TeamRoleFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(ctxKeyTeamRole).(string); ok {
+		return v
+	}
+	return ""
 }
 
 // SessionIDFromContext returns the current session family ID stored by requireAuth.
@@ -180,7 +199,7 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Request-Id, X-Mock-Status, X-Mock-Delay-Ms, traceparent, tracestate")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, X-Team-ID, X-Request-Id, X-Mock-Status, X-Mock-Delay-Ms, traceparent, tracestate")
 				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, X-Trace-Id, X-RateLimit-Remaining")
 			}
 			if r.Method == http.MethodOptions {
@@ -440,6 +459,46 @@ func routeRateLimit(prefix string, limitPerMinute int, store cache.Store, truste
 				},
 			})
 			return
+		}
+		next(w, r)
+	}
+}
+
+// requireTeam resolves the active team from X-Team-ID (defaulting to the user's personal team),
+// verifies membership, and stores the verified TeamScope and team role in the request context.
+func requireTeam(teamSvc *teamuc.Service, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if teamSvc == nil {
+			writeError(w, r, apperr.Unavailable("Team service is not configured.", nil))
+			return
+		}
+		userID := UserIDFromContext(r.Context())
+		if userID == "" {
+			writeError(w, r, apperr.Unauthorized("You must be signed in."))
+			return
+		}
+		active, err := teamSvc.ResolveActiveTeam(r.Context(), userID, r.Header.Get("X-Team-ID"))
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxKeyTeamID, active.Team.ID)
+		ctx = context.WithValue(ctx, ctxKeyTeamRole, active.Role)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+// optionalTeam resolves the active team when the caller is signed in, ignoring errors for public reads.
+func optionalTeam(teamSvc *teamuc.Service, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if teamSvc != nil {
+			if userID := UserIDFromContext(r.Context()); userID != "" {
+				if active, err := teamSvc.ResolveActiveTeam(r.Context(), userID, r.Header.Get("X-Team-ID")); err == nil {
+					ctx := context.WithValue(r.Context(), ctxKeyTeamID, active.Team.ID)
+					ctx = context.WithValue(ctx, ctxKeyTeamRole, active.Role)
+					r = r.WithContext(ctx)
+				}
+			}
 		}
 		next(w, r)
 	}

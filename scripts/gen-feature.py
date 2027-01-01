@@ -92,6 +92,7 @@ import (
 // {pascal} represents a {slug} record created by a user.
 type {pascal} struct {{
 	ID          string    `json:"id"`
+	TeamID      string    `json:"team_id"`
 	Title       string    `json:"title"`
 	Description string    `json:"description"`
 	Status      string    `json:"status"`
@@ -108,13 +109,13 @@ type {pascal}Filter struct {{
 	AuthorID string
 }}
 
-// {pascal}Repository manages {slug} storage.
+// {pascal}Repository manages team-scoped {slug} storage.
 type {pascal}Repository interface {{
-	Create(ctx context.Context, item {pascal}) ({pascal}, error)
-	FindByID(ctx context.Context, id string) ({pascal}, error)
-	List(ctx context.Context, filter {pascal}Filter) ([]{pascal}, int, error)
-	Update(ctx context.Context, item {pascal}) ({pascal}, error)
-	Delete(ctx context.Context, id string) error
+	Create(ctx context.Context, scope TeamScope, item {pascal}) ({pascal}, error)
+	FindByID(ctx context.Context, scope TeamScope, id string) ({pascal}, error)
+	List(ctx context.Context, scope TeamScope, filter {pascal}Filter) ([]{pascal}, int, error)
+	Update(ctx context.Context, scope TeamScope, item {pascal}) ({pascal}, error)
+	Delete(ctx context.Context, scope TeamScope, id string) error
 }}
 """,
         root / "backend" / "internal" / "usecase" / pkg / "service.go": f"""package {pkg}
@@ -161,10 +162,13 @@ func (s *Service) WithAudit(audit *audituc.Service) *Service {{
 	return s
 }}
 
-// Create validates and saves a new {slug} owned by authorID.
-func (s *Service) Create(ctx context.Context, authorID string, in CreateInput) (domain.{pascal}, error) {{
+// Create validates and saves a new {slug} inside the active team scope.
+func (s *Service) Create(ctx context.Context, scope domain.TeamScope, authorID string, in CreateInput) (domain.{pascal}, error) {{
 	if strings.TrimSpace(authorID) == "" {{
 		return domain.{pascal}{{}}, apperr.Unauthorized("You must be signed in to create a {slug}.")
+	}}
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Active team scope is required.")
 	}}
 
 	title := strings.TrimSpace(in.Title)
@@ -188,6 +192,7 @@ func (s *Service) Create(ctx context.Context, authorID string, in CreateInput) (
 	now := time.Now().UTC()
 	item := domain.{pascal}{{
 		ID:          uuid.NewString(),
+		TeamID:      scope.TeamID(),
 		Title:       title,
 		Description: desc,
 		Status:      status,
@@ -195,7 +200,7 @@ func (s *Service) Create(ctx context.Context, authorID string, in CreateInput) (
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}}
-	created, err := s.repo.Create(ctx, item)
+	created, err := s.repo.Create(ctx, scope, item)
 	if err != nil {{
 		return domain.{pascal}{{}}, err
 	}}
@@ -207,28 +212,34 @@ func (s *Service) Create(ctx context.Context, authorID string, in CreateInput) (
 	return created, nil
 }}
 
-// GetByID fetches one {slug} visible to the caller.
-func (s *Service) GetByID(ctx context.Context, actorID, actorRole, id string) (domain.{pascal}, error) {{
+// GetByID fetches one {slug} inside the active team.
+func (s *Service) GetByID(ctx context.Context, scope domain.TeamScope, actorID, actorRole, teamRole, id string) (domain.{pascal}, error) {{
 	if strings.TrimSpace(actorID) == "" {{
 		return domain.{pascal}{{}}, apperr.Unauthorized("You must be signed in.")
+	}}
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Active team scope is required.")
 	}}
 	if strings.TrimSpace(id) == "" {{
 		return domain.{pascal}{{}}, apperr.BadRequest("{pascal} ID is required.")
 	}}
-	found, err := s.repo.FindByID(ctx, id)
+	found, err := s.repo.FindByID(ctx, scope, id)
 	if err != nil {{
 		return domain.{pascal}{{}}, err
 	}}
-	if found.AuthorID != actorID && actorRole != domain.RoleAdmin {{
+	if found.AuthorID != actorID && actorRole != domain.RoleAdmin && teamRole != domain.TeamRoleOwner && teamRole != domain.TeamRoleAdmin {{
 		return domain.{pascal}{{}}, apperr.Forbidden("You can only view your own {plural_slug}.")
 	}}
 	return found, nil
 }}
 
-// List returns a paginated slice of {plural_slug} owned by the caller (or all for admins).
-func (s *Service) List(ctx context.Context, actorID, actorRole string, filter domain.{pascal}Filter) ([]domain.{pascal}, int, error) {{
+// List returns a paginated slice of {plural_slug} inside the active team.
+func (s *Service) List(ctx context.Context, scope domain.TeamScope, actorID, actorRole, teamRole string, filter domain.{pascal}Filter) ([]domain.{pascal}, int, error) {{
 	if strings.TrimSpace(actorID) == "" {{
 		return nil, 0, apperr.Unauthorized("You must be signed in.")
+	}}
+	if scope.IsZero() {{
+		return nil, 0, apperr.BadRequest("Active team scope is required.")
 	}}
 	if filter.Limit <= 0 {{
 		filter.Limit = 20
@@ -240,26 +251,29 @@ func (s *Service) List(ctx context.Context, actorID, actorRole string, filter do
 		filter.Offset = 0
 	}}
 	filter.Search = strings.TrimSpace(filter.Search)
-	if actorRole != domain.RoleAdmin {{
+	if actorRole != domain.RoleAdmin && teamRole != domain.TeamRoleOwner && teamRole != domain.TeamRoleAdmin {{
 		filter.AuthorID = actorID
 	}}
-	return s.repo.List(ctx, filter)
+	return s.repo.List(ctx, scope, filter)
 }}
 
-// Update changes a {slug} if the caller owns it or has the admin role.
-func (s *Service) Update(ctx context.Context, actorID, actorRole, id string, in UpdateInput) (domain.{pascal}, error) {{
+// Update changes a {slug} inside the active team.
+func (s *Service) Update(ctx context.Context, scope domain.TeamScope, actorID, actorRole, teamRole, id string, in UpdateInput) (domain.{pascal}, error) {{
 	if strings.TrimSpace(actorID) == "" {{
 		return domain.{pascal}{{}}, apperr.Unauthorized("You must be signed in.")
+	}}
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Active team scope is required.")
 	}}
 	if in.Title == nil && in.Description == nil && in.Status == nil {{
 		return domain.{pascal}{{}}, apperr.BadRequest("Provide at least one field to update.")
 	}}
 
-	existing, err := s.repo.FindByID(ctx, id)
+	existing, err := s.repo.FindByID(ctx, scope, id)
 	if err != nil {{
 		return domain.{pascal}{{}}, err
 	}}
-	if existing.AuthorID != actorID && actorRole != domain.RoleAdmin {{
+	if existing.AuthorID != actorID && actorRole != domain.RoleAdmin && teamRole != domain.TeamRoleOwner && teamRole != domain.TeamRoleAdmin {{
 		return domain.{pascal}{{}}, apperr.Forbidden("You can only edit your own {plural_slug}.")
 	}}
 
@@ -293,7 +307,7 @@ func (s *Service) Update(ctx context.Context, actorID, actorRole, id string, in 
 	}}
 
 	existing.UpdatedAt = time.Now().UTC()
-	updated, err := s.repo.Update(ctx, existing)
+	updated, err := s.repo.Update(ctx, scope, existing)
 	if err != nil {{
 		return domain.{pascal}{{}}, err
 	}}
@@ -305,19 +319,22 @@ func (s *Service) Update(ctx context.Context, actorID, actorRole, id string, in 
 	return updated, nil
 }}
 
-// Delete removes a {slug} if the caller owns it or has the admin role.
-func (s *Service) Delete(ctx context.Context, actorID, actorRole, id string) error {{
+// Delete removes a {slug} inside the active team.
+func (s *Service) Delete(ctx context.Context, scope domain.TeamScope, actorID, actorRole, teamRole, id string) error {{
 	if strings.TrimSpace(actorID) == "" {{
 		return apperr.Unauthorized("You must be signed in.")
 	}}
-	existing, err := s.repo.FindByID(ctx, id)
+	if scope.IsZero() {{
+		return apperr.BadRequest("Active team scope is required.")
+	}}
+	existing, err := s.repo.FindByID(ctx, scope, id)
 	if err != nil {{
 		return err
 	}}
-	if existing.AuthorID != actorID && actorRole != domain.RoleAdmin {{
+	if existing.AuthorID != actorID && actorRole != domain.RoleAdmin && teamRole != domain.TeamRoleOwner && teamRole != domain.TeamRoleAdmin {{
 		return apperr.Forbidden("You can only delete your own {plural_slug}.")
 	}}
-	if err := s.repo.Delete(ctx, id); err != nil {{
+	if err := s.repo.Delete(ctx, scope, id); err != nil {{
 		return err
 	}}
 	s.audit.Record(ctx, actorID, "{snake}.deleted", "{snake}", id, map[string]any{{
@@ -338,12 +355,14 @@ import (
 	{pkg}uc "{module}/internal/usecase/{pkg}"
 )
 
-func Test{pascal}CRUDAndOwnership(t *testing.T) {{
+func Test{pascal}CRUDAndTeamIsolation(t *testing.T) {{
 	repo := memory.New{pascal}Repository()
 	svc := {pkg}uc.NewService(repo)
 	ctx := context.Background()
+	teamA := domain.MustTeamScope("team-a")
+	teamB := domain.MustTeamScope("team-b")
 
-	created, err := svc.Create(ctx, memory.DemoUserID, {pkg}uc.CreateInput{{
+	created, err := svc.Create(ctx, teamA, memory.DemoUserID, {pkg}uc.CreateInput{{
 		Title:       "First {pascal}",
 		Description: "Generated CRUD feature test.",
 		Status:      "open",
@@ -352,34 +371,48 @@ func Test{pascal}CRUDAndOwnership(t *testing.T) {{
 		t.Fatalf("create {slug}: %v", err)
 	}}
 
-	got, err := svc.GetByID(ctx, memory.DemoUserID, domain.RoleMember, created.ID)
+	got, err := svc.GetByID(ctx, teamA, memory.DemoUserID, domain.RoleMember, domain.TeamRoleMember, created.ID)
 	if err != nil || got.Title != "First {pascal}" {{
 		t.Fatalf("get {slug}: %v", err)
 	}}
 
-	// Another member cannot edit or delete.
+	// Another member in the same team cannot edit.
 	badTitle := "Other"
-	if _, err := svc.Update(ctx, memory.SecondUserID, domain.RoleMember, created.ID, {pkg}uc.UpdateInput{{Title: &badTitle}}); err == nil {{
+	if _, err := svc.Update(ctx, teamA, memory.SecondUserID, domain.RoleMember, domain.TeamRoleMember, created.ID, {pkg}uc.UpdateInput{{Title: &badTitle}}); err == nil {{
 		t.Fatal("expected forbidden on update by another member")
 	}} else if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindForbidden {{
 		t.Fatalf("expected forbidden, got %v", err)
 	}}
 
-	// Owner can update.
-	newTitle := "Updated {pascal}"
-	updated, err := svc.Update(ctx, memory.DemoUserID, domain.RoleMember, created.ID, {pkg}uc.UpdateInput{{Title: &newTitle}})
-	if err != nil || updated.Title != newTitle {{
-		t.Fatalf("owner update failed: %v", err)
+	// Cross-team isolation: Team B owner cannot list, read, update, or delete Team A's record.
+	if itemsB, totalB, err := svc.List(ctx, teamB, memory.SecondUserID, domain.RoleMember, domain.TeamRoleOwner, domain.{pascal}Filter{{Limit: 10}}); err != nil || totalB != 0 || len(itemsB) != 0 {{
+		t.Fatalf("expected team B list to be empty, got len=%d total=%d err=%v", len(itemsB), totalB, err)
+	}}
+	if _, err := svc.GetByID(ctx, teamB, memory.SecondUserID, domain.RoleMember, domain.TeamRoleOwner, created.ID); err == nil {{
+		t.Fatal("expected cross-team GetByID to fail")
+	}}
+	if _, err := svc.Update(ctx, teamB, memory.SecondUserID, domain.RoleMember, domain.TeamRoleOwner, created.ID, {pkg}uc.UpdateInput{{Title: &badTitle}}); err == nil {{
+		t.Fatal("expected cross-team Update to fail")
+	}}
+	if err := svc.Delete(ctx, teamB, memory.SecondUserID, domain.RoleMember, domain.TeamRoleOwner, created.ID); err == nil {{
+		t.Fatal("expected cross-team Delete to fail")
 	}}
 
-	items, total, err := svc.List(ctx, memory.DemoUserID, domain.RoleMember, domain.{pascal}Filter{{Limit: 10}})
+	// Author can update.
+	newTitle := "Updated {pascal}"
+	updated, err := svc.Update(ctx, teamA, memory.DemoUserID, domain.RoleMember, domain.TeamRoleMember, created.ID, {pkg}uc.UpdateInput{{Title: &newTitle}})
+	if err != nil || updated.Title != newTitle {{
+		t.Fatalf("author update failed: %v", err)
+	}}
+
+	items, total, err := svc.List(ctx, teamA, memory.DemoUserID, domain.RoleMember, domain.TeamRoleMember, domain.{pascal}Filter{{Limit: 10}})
 	if err != nil || total != 1 || len(items) != 1 {{
 		t.Fatalf("list failed: len=%d total=%d err=%v", len(items), total, err)
 	}}
 
-	// Admin can delete.
-	if err := svc.Delete(ctx, memory.AdminUserID, domain.RoleAdmin, created.ID); err != nil {{
-		t.Fatalf("admin delete failed: %v", err)
+	// Team owner can delete.
+	if err := svc.Delete(ctx, teamA, memory.AdminUserID, domain.RoleMember, domain.TeamRoleOwner, created.ID); err != nil {{
+		t.Fatalf("team owner delete failed: %v", err)
 	}}
 }}
 """,
@@ -406,27 +439,34 @@ func New{pascal}Repository(pool *pgxpool.Pool) *{pascal}Repository {{
 	return &{pascal}Repository{{pool: pool}}
 }}
 
-func (r *{pascal}Repository) Create(ctx context.Context, item domain.{pascal}) (domain.{pascal}, error) {{
+func (r *{pascal}Repository) Create(ctx context.Context, scope domain.TeamScope, item domain.{pascal}) (domain.{pascal}, error) {{
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Team scope is required.")
+	}}
+	item.TeamID = scope.TeamID()
 	const q = `
-INSERT INTO {snake_plural} (id, title, description, status, author_id, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, title, description, status, author_id, created_at, updated_at`
+INSERT INTO {snake_plural} (id, team_id, title, description, status, author_id, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, team_id, title, description, status, author_id, created_at, updated_at`
 	var out domain.{pascal}
-	err := r.pool.QueryRow(ctx, q, item.ID, item.Title, item.Description, item.Status, item.AuthorID, item.CreatedAt, item.UpdatedAt).
-		Scan(&out.ID, &out.Title, &out.Description, &out.Status, &out.AuthorID, &out.CreatedAt, &out.UpdatedAt)
+	err := r.pool.QueryRow(ctx, q, item.ID, item.TeamID, item.Title, item.Description, item.Status, item.AuthorID, item.CreatedAt, item.UpdatedAt).
+		Scan(&out.ID, &out.TeamID, &out.Title, &out.Description, &out.Status, &out.AuthorID, &out.CreatedAt, &out.UpdatedAt)
 	if err != nil {{
 		return domain.{pascal}{{}}, apperr.Internal("Could not create {slug}.", err)
 	}}
 	return out, nil
 }}
 
-func (r *{pascal}Repository) FindByID(ctx context.Context, id string) (domain.{pascal}, error) {{
+func (r *{pascal}Repository) FindByID(ctx context.Context, scope domain.TeamScope, id string) (domain.{pascal}, error) {{
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Team scope is required.")
+	}}
 	const q = `
-SELECT id, title, description, status, author_id, created_at, updated_at
-FROM {snake_plural} WHERE id = $1`
+SELECT id, team_id, title, description, status, author_id, created_at, updated_at
+FROM {snake_plural} WHERE id = $1 AND team_id = $2`
 	var out domain.{pascal}
-	err := r.pool.QueryRow(ctx, q, id).
-		Scan(&out.ID, &out.Title, &out.Description, &out.Status, &out.AuthorID, &out.CreatedAt, &out.UpdatedAt)
+	err := r.pool.QueryRow(ctx, q, id, scope.TeamID()).
+		Scan(&out.ID, &out.TeamID, &out.Title, &out.Description, &out.Status, &out.AuthorID, &out.CreatedAt, &out.UpdatedAt)
 	if err != nil {{
 		if errors.Is(err, pgx.ErrNoRows) {{
 			return domain.{pascal}{{}}, apperr.NotFound("{pascal} not found.")
@@ -436,9 +476,12 @@ FROM {snake_plural} WHERE id = $1`
 	return out, nil
 }}
 
-func (r *{pascal}Repository) List(ctx context.Context, filter domain.{pascal}Filter) ([]domain.{pascal}, int, error) {{
-	var where []string
-	var args []any
+func (r *{pascal}Repository) List(ctx context.Context, scope domain.TeamScope, filter domain.{pascal}Filter) ([]domain.{pascal}, int, error) {{
+	if scope.IsZero() {{
+		return nil, 0, apperr.BadRequest("Team scope is required.")
+	}}
+	where := []string{{"team_id = $1"}}
+	args := []any{{scope.TeamID()}}
 
 	if filter.AuthorID != "" {{
 		args = append(args, filter.AuthorID)
@@ -449,10 +492,7 @@ func (r *{pascal}Repository) List(ctx context.Context, filter domain.{pascal}Fil
 		where = append(where, fmt.Sprintf("(title ILIKE $%d OR description ILIKE $%d)", len(args), len(args)))
 	}}
 
-	whereClause := ""
-	if len(where) > 0 {{
-		whereClause = "WHERE " + strings.Join(where, " AND ")
-	}}
+	whereClause := "WHERE " + strings.Join(where, " AND ")
 
 	var total int
 	countSQL := "SELECT COUNT(*) FROM {snake_plural} " + whereClause
@@ -462,7 +502,7 @@ func (r *{pascal}Repository) List(ctx context.Context, filter domain.{pascal}Fil
 
 	args = append(args, filter.Limit, filter.Offset)
 	listSQL := fmt.Sprintf(`
-SELECT id, title, description, status, author_id, created_at, updated_at
+SELECT id, team_id, title, description, status, author_id, created_at, updated_at
 FROM {snake_plural} %s
 ORDER BY created_at DESC
 LIMIT $%d OFFSET $%d`, whereClause, len(args)-1, len(args))
@@ -475,7 +515,7 @@ LIMIT $%d OFFSET $%d`, whereClause, len(args)-1, len(args))
 	items := make([]domain.{pascal}, 0)
 	for rows.Next() {{
 		var it domain.{pascal}
-		if err := rows.Scan(&it.ID, &it.Title, &it.Description, &it.Status, &it.AuthorID, &it.CreatedAt, &it.UpdatedAt); err != nil {{
+		if err := rows.Scan(&it.ID, &it.TeamID, &it.Title, &it.Description, &it.Status, &it.AuthorID, &it.CreatedAt, &it.UpdatedAt); err != nil {{
 			return nil, 0, apperr.Internal("Could not read {slug} row.", err)
 		}}
 		items = append(items, it)
@@ -486,15 +526,18 @@ LIMIT $%d OFFSET $%d`, whereClause, len(args)-1, len(args))
 	return items, total, nil
 }}
 
-func (r *{pascal}Repository) Update(ctx context.Context, item domain.{pascal}) (domain.{pascal}, error) {{
+func (r *{pascal}Repository) Update(ctx context.Context, scope domain.TeamScope, item domain.{pascal}) (domain.{pascal}, error) {{
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Team scope is required.")
+	}}
 	const q = `
 UPDATE {snake_plural}
-SET title = $2, description = $3, status = $4, updated_at = $5
-WHERE id = $1
-RETURNING id, title, description, status, author_id, created_at, updated_at`
+SET title = $3, description = $4, status = $5, updated_at = $6
+WHERE id = $1 AND team_id = $2
+RETURNING id, team_id, title, description, status, author_id, created_at, updated_at`
 	var out domain.{pascal}
-	err := r.pool.QueryRow(ctx, q, item.ID, item.Title, item.Description, item.Status, item.UpdatedAt).
-		Scan(&out.ID, &out.Title, &out.Description, &out.Status, &out.AuthorID, &out.CreatedAt, &out.UpdatedAt)
+	err := r.pool.QueryRow(ctx, q, item.ID, scope.TeamID(), item.Title, item.Description, item.Status, item.UpdatedAt).
+		Scan(&out.ID, &out.TeamID, &out.Title, &out.Description, &out.Status, &out.AuthorID, &out.CreatedAt, &out.UpdatedAt)
 	if err != nil {{
 		if errors.Is(err, pgx.ErrNoRows) {{
 			return domain.{pascal}{{}}, apperr.NotFound("{pascal} not found.")
@@ -504,8 +547,11 @@ RETURNING id, title, description, status, author_id, created_at, updated_at`
 	return out, nil
 }}
 
-func (r *{pascal}Repository) Delete(ctx context.Context, id string) error {{
-	tag, err := r.pool.Exec(ctx, `DELETE FROM {snake_plural} WHERE id = $1`, id)
+func (r *{pascal}Repository) Delete(ctx context.Context, scope domain.TeamScope, id string) error {{
+	if scope.IsZero() {{
+		return apperr.BadRequest("Team scope is required.")
+	}}
+	tag, err := r.pool.Exec(ctx, `DELETE FROM {snake_plural} WHERE id = $1 AND team_id = $2`, id, scope.TeamID())
 	if err != nil {{
 		return apperr.Internal("Could not delete {slug}.", err)
 	}}
@@ -538,30 +584,43 @@ func New{pascal}Repository() *{pascal}Repository {{
 	return &{pascal}Repository{{items: make(map[string]domain.{pascal})}}
 }}
 
-func (r *{pascal}Repository) Create(_ context.Context, item domain.{pascal}) (domain.{pascal}, error) {{
+func (r *{pascal}Repository) Create(_ context.Context, scope domain.TeamScope, item domain.{pascal}) (domain.{pascal}, error) {{
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Team scope is required.")
+	}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	item.TeamID = scope.TeamID()
 	r.items[item.ID] = item
 	return item, nil
 }}
 
-func (r *{pascal}Repository) FindByID(_ context.Context, id string) (domain.{pascal}, error) {{
+func (r *{pascal}Repository) FindByID(_ context.Context, scope domain.TeamScope, id string) (domain.{pascal}, error) {{
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Team scope is required.")
+	}}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	item, ok := r.items[id]
-	if !ok {{
+	if !ok || item.TeamID != scope.TeamID() {{
 		return domain.{pascal}{{}}, apperr.NotFound("{pascal} not found.")
 	}}
 	return item, nil
 }}
 
-func (r *{pascal}Repository) List(_ context.Context, filter domain.{pascal}Filter) ([]domain.{pascal}, int, error) {{
+func (r *{pascal}Repository) List(_ context.Context, scope domain.TeamScope, filter domain.{pascal}Filter) ([]domain.{pascal}, int, error) {{
+	if scope.IsZero() {{
+		return nil, 0, apperr.BadRequest("Team scope is required.")
+	}}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	searchLower := strings.ToLower(filter.Search)
 	matched := make([]domain.{pascal}, 0, len(r.items))
 	for _, it := range r.items {{
+		if it.TeamID != scope.TeamID() {{
+			continue
+		}}
 		if filter.AuthorID != "" && it.AuthorID != filter.AuthorID {{
 			continue
 		}}
@@ -589,20 +648,29 @@ func (r *{pascal}Repository) List(_ context.Context, filter domain.{pascal}Filte
 	return matched[filter.Offset:end], total, nil
 }}
 
-func (r *{pascal}Repository) Update(_ context.Context, item domain.{pascal}) (domain.{pascal}, error) {{
+func (r *{pascal}Repository) Update(_ context.Context, scope domain.TeamScope, item domain.{pascal}) (domain.{pascal}, error) {{
+	if scope.IsZero() {{
+		return domain.{pascal}{{}}, apperr.BadRequest("Team scope is required.")
+	}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.items[item.ID]; !ok {{
+	existing, ok := r.items[item.ID]
+	if !ok || existing.TeamID != scope.TeamID() {{
 		return domain.{pascal}{{}}, apperr.NotFound("{pascal} not found.")
 	}}
+	item.TeamID = scope.TeamID()
 	r.items[item.ID] = item
 	return item, nil
 }}
 
-func (r *{pascal}Repository) Delete(_ context.Context, id string) error {{
+func (r *{pascal}Repository) Delete(_ context.Context, scope domain.TeamScope, id string) error {{
+	if scope.IsZero() {{
+		return apperr.BadRequest("Team scope is required.")
+	}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.items[id]; !ok {{
+	existing, ok := r.items[id]
+	if !ok || existing.TeamID != scope.TeamID() {{
 		return apperr.NotFound("{pascal} not found.")
 	}}
 	delete(r.items, id)
@@ -630,7 +698,7 @@ func (h *handlers) list{pascal_plural}(w http.ResponseWriter, r *http.Request) {
 		Offset: parseIntQuery(q.Get("offset"), 0),
 		Search: q.Get("search"),
 	}}
-	items, total, err := h.{camel_plural}.List(r.Context(), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), filter)
+	items, total, err := h.{camel_plural}.List(r.Context(), TeamScopeFromContext(r.Context()), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), TeamRoleFromContext(r.Context()), filter)
 	if err != nil {{
 		writeError(w, r, err)
 		return
@@ -649,7 +717,7 @@ func (h *handlers) create{pascal}(w http.ResponseWriter, r *http.Request) {{
 		writeError(w, r, err)
 		return
 	}}
-	created, err := h.{camel_plural}.Create(r.Context(), UserIDFromContext(r.Context()), in)
+	created, err := h.{camel_plural}.Create(r.Context(), TeamScopeFromContext(r.Context()), UserIDFromContext(r.Context()), in)
 	if err != nil {{
 		writeError(w, r, err)
 		return
@@ -662,7 +730,7 @@ func (h *handlers) get{pascal}(w http.ResponseWriter, r *http.Request) {{
 		writeError(w, r, apperr.Unavailable("{pascal_plural} service is not configured.", nil))
 		return
 	}}
-	item, err := h.{camel_plural}.GetByID(r.Context(), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), r.PathValue("id"))
+	item, err := h.{camel_plural}.GetByID(r.Context(), TeamScopeFromContext(r.Context()), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), TeamRoleFromContext(r.Context()), r.PathValue("id"))
 	if err != nil {{
 		writeError(w, r, err)
 		return
@@ -680,7 +748,7 @@ func (h *handlers) update{pascal}(w http.ResponseWriter, r *http.Request) {{
 		writeError(w, r, err)
 		return
 	}}
-	updated, err := h.{camel_plural}.Update(r.Context(), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), r.PathValue("id"), in)
+	updated, err := h.{camel_plural}.Update(r.Context(), TeamScopeFromContext(r.Context()), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), TeamRoleFromContext(r.Context()), r.PathValue("id"), in)
 	if err != nil {{
 		writeError(w, r, err)
 		return
@@ -693,7 +761,7 @@ func (h *handlers) delete{pascal}(w http.ResponseWriter, r *http.Request) {{
 		writeError(w, r, apperr.Unavailable("{pascal_plural} service is not configured.", nil))
 		return
 	}}
-	if err := h.{camel_plural}.Delete(r.Context(), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), r.PathValue("id")); err != nil {{
+	if err := h.{camel_plural}.Delete(r.Context(), TeamScopeFromContext(r.Context()), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), TeamRoleFromContext(r.Context()), r.PathValue("id")); err != nil {{
 		writeError(w, r, err)
 		return
 	}}
@@ -704,6 +772,7 @@ func (h *handlers) delete{pascal}(w http.ResponseWriter, r *http.Request) {{
 
 CREATE TABLE IF NOT EXISTS {snake_plural} (
   id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'draft',
@@ -712,6 +781,7 @@ CREATE TABLE IF NOT EXISTS {snake_plural} (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX IF NOT EXISTS idx_{snake_plural}_team_id ON {snake_plural}(team_id);
 CREATE INDEX IF NOT EXISTS idx_{snake_plural}_author_id ON {snake_plural}(author_id);
 CREATE INDEX IF NOT EXISTS idx_{snake_plural}_created_at ON {snake_plural}(created_at DESC);
 """,
@@ -941,11 +1011,11 @@ onMounted(loadItems);
         router_path,
         "\t// +gen:feature-routes",
         f"""\t// {pascal_plural}
-\tmux.HandleFunc("GET /v1/{plural_slug}", requireAuth(opts.JWT, h.list{pascal_plural}))
-\tmux.HandleFunc("POST /v1/{plural_slug}", requireAuth(opts.JWT, h.create{pascal}))
-\tmux.HandleFunc("GET /v1/{plural_slug}/{{id}}", requireAuth(opts.JWT, h.get{pascal}))
-\tmux.HandleFunc("PUT /v1/{plural_slug}/{{id}}", requireAuth(opts.JWT, h.update{pascal}))
-\tmux.HandleFunc("DELETE /v1/{plural_slug}/{{id}}", requireAuth(opts.JWT, h.delete{pascal}))
+\tmux.HandleFunc("GET /v1/{plural_slug}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.list{pascal_plural})))
+\tmux.HandleFunc("POST /v1/{plural_slug}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.create{pascal})))
+\tmux.HandleFunc("GET /v1/{plural_slug}/{{id}}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.get{pascal})))
+\tmux.HandleFunc("PUT /v1/{plural_slug}/{{id}}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.update{pascal})))
+\tmux.HandleFunc("DELETE /v1/{plural_slug}/{{id}}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.delete{pascal})))
 
 """,
         args.dry_run,
