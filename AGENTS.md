@@ -97,8 +97,9 @@ If you build a feature by hand, follow the `posts` pattern in this order:
 ## File uploads and adding a new upload purpose
 
 - Object storage lives behind `internal/platform/storage.Driver` (`PresignPut`, `PresignGet`, `Head`, `Delete`).
-- Production uses S3 or MinIO configured by `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_USE_PATH_STYLE`.
-- `cmd/mock` and tests use `storage.MemoryDriver` mounted at `/mock-storage/` so signed PUT and GET uploads work end to end without MinIO.
+- Production uses S3 or another S3-compatible service configured by `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_USE_PATH_STYLE`.
+- `cmd/mock` and tests use `storage.MemoryDriver` mounted at `/mock-storage/` so signed PUT and GET uploads work end to end without RustFS. Local Docker Compose runs RustFS as the `s3` service, and `s3-init` creates the bucket and sets CORS.
+- The storage driver uses minio-go as a generic S3 client.
 - To add a new upload purpose:
   1. Add a constant and `PurposeRule` entry (allowed MIME types and max byte size) to `DefaultPurposeRules` in `backend/internal/usecase/upload/service.go`.
   2. Add the new purpose value to the `/v1/uploads` enum in `contracts/openapi.yaml` and run `npm run api:gen` in `hgunified-web`.

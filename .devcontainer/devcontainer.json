@@ -17,8 +17,8 @@
     "50051": { "label": "gRPC" },
     "5432": { "label": "Postgres" },
     "8025": { "label": "Mailpit UI" },
-    "9000": { "label": "MinIO S3 API" },
-    "9001": { "label": "MinIO Console" }
+    "9000": { "label": "RustFS S3 API" },
+    "9001": { "label": "RustFS Console" }
   },
   "postCreateCommand": "bash -lc './scripts/gen-keys.sh && ([ -f backend/.env ] || cp backend/.env.example backend/.env) && ([ -f hgunified-web/.env.local ] || cp hgunified-web/.env.example hgunified-web/.env.local) && (cd backend && go mod download) && (cd hgunified-web && npm ci) && go install github.com/air-verse/air@latest'",
   "customizations": {

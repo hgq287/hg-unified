@@ -1,44 +1,28 @@
 services:
   app:
     image: mcr.microsoft.com/devcontainers/go:1-1.26-bookworm
-      minio:
-    image: minio/minio:latest
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:5173,http://localhost:3000
-      MINIO_ROOT_PASSWORD: minioadmin
     volumes:
-      - devcontainer_minio_data:/data
-
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      - minio
-    entrypoint: >
-      /bin/sh -c "
-      sleep 2 &&
-      mc alias set local http://minio:9000 minioadmin minioadmin &&
-      mc mb --ignore-existing local/hg-unified
-      "
-
-volumes:
       - ..:/workspace:cached
     command: sleep infinity
     environment:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/hg_unified?sslmode=disable
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
-      S3_ENDPOINT: http://minio:9000
+      S3_ENDPOINT: http://s3:9000
       S3_PUBLIC_ENDPOINT: http://localhost:9000
+      S3_REGION: us-east-1
       S3_BUCKET: hg-unified
-      S3_ACCESS_KEY: minioadmin
-      S3_SECRET_KEY: minioadmin
+      # Local development credentials only
+      S3_ACCESS_KEY: hg-dev-access
+      S3_SECRET_KEY: hg-dev-secret-local-only
       S3_USE_PATH_STYLE: "true"
     depends_on:
       postgres:
         condition: service_healthy
+      s3:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
 
   postgres:
     image: postgres:16-alpine
@@ -59,6 +43,61 @@ volumes:
     image: axllent/mailpit:latest
     restart: unless-stopped
 
+  # Local development object storage
+  s3:
+    image: rustfs/rustfs:1.1.0
+    restart: unless-stopped
+    environment:
+      # Default credentials are for local development only
+      RUSTFS_ACCESS_KEY: hg-dev-access
+      RUSTFS_SECRET_KEY: hg-dev-secret-local-only
+      RUSTFS_VOLUMES: /data
+    expose:
+      - "9000"
+      - "9001"
+    volumes:
+      - devcontainer_s3_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  s3-init:
+    image: amazon/aws-cli
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      # Default credentials are for local development only
+      AWS_ACCESS_KEY_ID: hg-dev-access
+      AWS_SECRET_ACCESS_KEY: hg-dev-secret-local-only
+      AWS_DEFAULT_REGION: us-east-1
+      S3_BUCKET: hg-unified
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        setup_bucket() {
+          aws --endpoint-url http://s3:9000 s3api head-bucket --bucket "$$S3_BUCKET" >/dev/null 2>&1 ||
+            aws --endpoint-url http://s3:9000 s3 mb "s3://$$S3_BUCKET" || return 1
+          aws --endpoint-url http://s3:9000 s3api put-bucket-cors --bucket "$$S3_BUCKET" --cors-configuration '{"CORSRules":[{"AllowedOrigins":["http://localhost:5173","http://localhost:3000"],"AllowedMethods":["PUT","GET","HEAD"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3000}]}'
+        }
+        for attempt in 1 2 3 4 5
+        do
+          if setup_bucket
+          then
+            echo "S3 bucket ready"
+            exit 0
+          fi
+          if [ "$$attempt" -lt 5 ]
+          then
+            sleep 2
+          fi
+        done
+        echo "S3 bucket setup failed" >&2
+        exit 1
+
 volumes:
   devcontainer_postgres_data:
-  devcontainer_minio_data:
+  devcontainer_s3_data:
