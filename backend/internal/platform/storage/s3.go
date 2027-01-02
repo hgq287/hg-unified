@@ -12,7 +12,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// S3Config holds connection settings for an S3-compatible object store (MinIO, AWS S3, R2).
+// S3Config holds connection settings for an S3-compatible object store (RustFS, AWS S3, R2).
 type S3Config struct {
 	Endpoint       string
 	PublicEndpoint string
@@ -23,8 +23,8 @@ type S3Config struct {
 	UsePathStyle   bool
 }
 
-// S3Driver talks to S3-compatible storage via minio-go.
-// When PublicEndpoint differs from Endpoint (for example minio:9000 vs localhost:9000 in Docker),
+// S3Driver talks to S3-compatible storage using minio-go as a generic S3 client.
+// When PublicEndpoint differs from Endpoint (for example s3:9000 vs localhost:9000 in Docker),
 // presigned URLs are generated with a dedicated client bound to PublicEndpoint so signatures match the browser host.
 type S3Driver struct {
 	client        *minio.Client
@@ -45,7 +45,7 @@ func NewS3Driver(cfg S3Config) (*S3Driver, error) {
 		region = "us-east-1"
 	}
 
-	client, err := newMinioClient(cfg.Endpoint, region, cfg.AccessKey, cfg.SecretKey, cfg.UsePathStyle)
+	client, err := newS3Client(cfg.Endpoint, region, cfg.AccessKey, cfg.SecretKey, cfg.UsePathStyle)
 	if err != nil {
 		return nil, fmt.Errorf("init s3 client: %w", err)
 	}
@@ -53,7 +53,7 @@ func NewS3Driver(cfg S3Config) (*S3Driver, error) {
 	presignClient := client
 	pub := strings.TrimSpace(cfg.PublicEndpoint)
 	if pub != "" && pub != strings.TrimSpace(cfg.Endpoint) {
-		presignClient, err = newMinioClient(pub, region, cfg.AccessKey, cfg.SecretKey, cfg.UsePathStyle)
+		presignClient, err = newS3Client(pub, region, cfg.AccessKey, cfg.SecretKey, cfg.UsePathStyle)
 		if err != nil {
 			return nil, fmt.Errorf("init s3 presign client: %w", err)
 		}
@@ -66,7 +66,7 @@ func NewS3Driver(cfg S3Config) (*S3Driver, error) {
 	}, nil
 }
 
-func newMinioClient(rawEndpoint, region, accessKey, secretKey string, usePathStyle bool) (*minio.Client, error) {
+func newS3Client(rawEndpoint, region, accessKey, secretKey string, usePathStyle bool) (*minio.Client, error) {
 	ep := strings.TrimSpace(rawEndpoint)
 	secure := false
 	if strings.HasPrefix(ep, "https://") {

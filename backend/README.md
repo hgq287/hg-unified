@@ -87,5 +87,5 @@ Demo accounts:
 
 - **Migrations**: `0005_teams_and_files.up.sql` adds `teams`, `team_members`, `team_invites`, `files`, `posts.team_id`, and `users.avatar_file_id`.
 - **Team scoping**: Pass `X-Team-ID` (REST) or `x-team-id` (gRPC). Without the header, requests default to the signed-in user's personal team.
-- **S3 / MinIO**: Set `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_USE_PATH_STYLE`. When `S3_ENDPOINT` is empty or on `cmd/mock`, the in-memory storage driver serves signed URLs under `/mock-storage/`.
+- **S3-compatible storage**: Local Docker Compose uses RustFS (`s3`) and a one-shot bucket setup service (`s3-init`). The backend uses minio-go as a generic S3 client. Set `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and `S3_USE_PATH_STYLE`. When `S3_ENDPOINT` is empty or on `cmd/mock`, the in-memory storage driver serves signed URLs under `/mock-storage/`.
 - **Worker jobs**: `email.team_invite` sends invite emails and `uploads.cleanup` deletes stale pending uploads older than 24 hours.

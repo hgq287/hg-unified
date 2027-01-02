@@ -32,36 +32,59 @@ services:
       - "1025:1025"
       - "8025:8025"
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # Local development object storage
+  s3:
+    image: rustfs/rustfs:1.1.0
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
-      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:5173,http://localhost:3000
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+      # Default credentials are for local development only
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-hg-dev-access}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-hg-dev-secret-local-only}
+      RUSTFS_VOLUMES: /data
     ports:
       - "9000:9000"
       - "9001:9001"
     volumes:
-      - minio_data:/data
+      - s3_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  minio-init:
-    image: minio/mc:latest
+  s3-init:
+    image: amazon/aws-cli
     depends_on:
-      minio:
+      s3:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 ${S3_ACCESS_KEY:-minioadmin} ${S3_SECRET_KEY:-minioadmin} &&
-      mc mb --ignore-existing local/${S3_BUCKET:-hg-unified} &&
-      mc anonymous set none local/${S3_BUCKET:-hg-unified} &&
-      echo 'MinIO bucket ready'
-      "
+    restart: "no"
+    environment:
+      # Default credentials are for local development only
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-hg-dev-access}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-hg-dev-secret-local-only}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-hg-unified}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        setup_bucket() {
+          aws --endpoint-url http://s3:9000 s3api head-bucket --bucket "$$S3_BUCKET" >/dev/null 2>&1 ||
+            aws --endpoint-url http://s3:9000 s3 mb "s3://$$S3_BUCKET" || return 1
+          aws --endpoint-url http://s3:9000 s3api put-bucket-cors --bucket "$$S3_BUCKET" --cors-configuration '{"CORSRules":[{"AllowedOrigins":["http://localhost:5173","http://localhost:3000"],"AllowedMethods":["PUT","GET","HEAD"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3000}]}'
+        }
+        for attempt in 1 2 3 4 5
+        do
+          if setup_bucket
+          then
+            echo "S3 bucket ready"
+            exit 0
+          fi
+          if [ "$$attempt" -lt 5 ]
+          then
+            sleep 2
+          fi
+        done
+        echo "S3 bucket setup failed" >&2
+        exit 1
 
   api:
     build:
@@ -70,6 +93,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      s3:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
     environment:
       APP_ENV: development
       PORT: 8080
@@ -84,12 +111,13 @@ services:
       JWT_ISSUER: hg-unified
       JWT_PRIVATE_KEY_FILE: /app/keys/private.pem
       JWT_PUBLIC_KEY_FILE: /app/keys/public.pem
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://s3:9000}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-hg-unified}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      # Default S3 credentials are for local development only
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-hg-dev-access}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-hg-dev-secret-local-only}
       S3_USE_PATH_STYLE: ${S3_USE_PATH_STYLE:-true}
     volumes:
       - ./backend/keys:/app/keys:ro
@@ -105,6 +133,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      s3:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
     environment:
       APP_ENV: development
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-hg_unified}?sslmode=disable
@@ -118,12 +150,13 @@ services:
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_FROM: ${SMTP_FROM:-no-reply@hg-unified.local}
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://s3:9000}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-hg-unified}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      # Default S3 credentials are for local development only
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-hg-dev-access}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-hg-dev-secret-local-only}
       S3_USE_PATH_STYLE: ${S3_USE_PATH_STYLE:-true}
 
   mock:
@@ -152,4 +185,4 @@ services:
 
 volumes:
   postgres_data:
-  minio_data:
+  s3_data:
