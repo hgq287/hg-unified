@@ -872,6 +872,371 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /v1/users/me/avatar:
+    patch:
+      summary: Set signed-in user's avatar from a ready avatar upload
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file_id]
+              properties:
+                file_id:
+                  type: string
+      responses:
+        "200":
+          description: Updated user with signed avatar_url
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+    delete:
+      summary: Remove signed-in user's avatar
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Updated user without avatar
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+  /v1/teams:
+    get:
+      summary: List teams for the signed-in user
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Team list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamListResponse"
+    post:
+      summary: Create a new team
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                slug:
+                  type: string
+      responses:
+        "201":
+          description: Created team
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamResponse"
+  /v1/teams/{id}:
+    get:
+      summary: Get one team by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Team details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamResponse"
+    patch:
+      summary: Rename a team or update its slug
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                slug:
+                  type: string
+      responses:
+        "200":
+          description: Updated team
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamResponse"
+    delete:
+      summary: Delete a non-personal team (owner only)
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Team deleted
+  /v1/teams/{id}/members:
+    get:
+      summary: List members of a team
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Member list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamMemberListResponse"
+  /v1/teams/{id}/members/{userId}:
+    patch:
+      summary: Update a member's team role
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  type: string
+                  enum: [owner, admin, member]
+      responses:
+        "200":
+          description: Updated team membership
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamMemberResponse"
+    delete:
+      summary: Remove a member from a team
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Member removed
+  /v1/teams/{id}/leave:
+    post:
+      summary: Leave a non-personal team
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Left team
+  /v1/teams/{id}/invites:
+    get:
+      summary: List pending invites for a team
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Pending invites
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInviteListResponse"
+    post:
+      summary: Create a team invite and queue its email
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                role:
+                  type: string
+                  enum: [owner, admin, member]
+      responses:
+        "201":
+          description: Invite created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInviteResponse"
+  /v1/teams/{id}/invites/{inviteId}:
+    delete:
+      summary: Revoke a pending team invite
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: inviteId
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Invite revoked
+  /v1/invites/accept:
+    post:
+      summary: Accept a team invite token for the signed-in user
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        "200":
+          description: Joined team
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamResponse"
+  /v1/uploads:
+    post:
+      summary: Start a presigned file upload scoped to the active team
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose, content_type, size_bytes]
+              properties:
+                purpose:
+                  type: string
+                  enum: [avatar]
+                content_type:
+                  type: string
+                size_bytes:
+                  type: integer
+                  format: int64
+      responses:
+        "201":
+          description: Pending file record and signed PUT request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartUploadResponse"
+  /v1/uploads/{id}/complete:
+    post:
+      summary: Verify uploaded object and mark file ready
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Ready file record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoredFileResponse"
+  /v1/files/{id}:
+    get:
+      summary: Get a short-lived signed download URL for a ready team file
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: File metadata and signed GET URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadURLResponse"
   # +gen:feature-paths
 
 components:
@@ -980,6 +1345,10 @@ components:
         email_verified_at:
           type: string
           format: date-time
+        avatar_file_id:
+          type: string
+        avatar_url:
+          type: string
         created_at:
           type: string
           format: date-time
@@ -988,9 +1357,11 @@ components:
           format: date-time
     Post:
       type: object
-      required: [id, title, content, published, author_id, created_at, updated_at]
+      required: [id, team_id, title, content, published, author_id, created_at, updated_at]
       properties:
         id:
+          type: string
+        team_id:
           type: string
         title:
           type: string
@@ -1195,4 +1566,212 @@ components:
             $ref: "#/components/schemas/AuditLog"
         pagination:
           $ref: "#/components/schemas/Pagination"
+    Team:
+      type: object
+      required: [id, name, slug, is_personal, created_by, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        is_personal:
+          type: boolean
+        created_by:
+          type: string
+        role:
+          type: string
+          enum: [owner, admin, member]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TeamResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/Team"
+    TeamListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Team"
+    TeamMember:
+      type: object
+      required: [team_id, user_id, role, created_at, updated_at]
+      properties:
+        team_id:
+          type: string
+        user_id:
+          type: string
+        role:
+          type: string
+          enum: [owner, admin, member]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TeamMemberWithUser:
+      type: object
+      required: [team_id, user_id, role, email, name, created_at, updated_at]
+      properties:
+        team_id:
+          type: string
+        user_id:
+          type: string
+        role:
+          type: string
+          enum: [owner, admin, member]
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TeamMemberResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/TeamMember"
+    TeamMemberListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/TeamMemberWithUser"
+    TeamInvite:
+      type: object
+      required: [id, team_id, email, role, invited_by, expires_at, created_at]
+      properties:
+        id:
+          type: string
+        team_id:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [owner, admin, member]
+        invited_by:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        accepted_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    TeamInviteResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/TeamInvite"
+    TeamInviteListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/TeamInvite"
+    StoredFile:
+      type: object
+      required: [id, team_id, owner_id, purpose, storage_key, content_type, size_bytes, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        team_id:
+          type: string
+        owner_id:
+          type: string
+        purpose:
+          type: string
+        storage_key:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [pending, ready]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PresignedRequest:
+      type: object
+      required: [method, url, expires_at]
+      properties:
+        method:
+          type: string
+        url:
+          type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+    StartUploadResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [file, upload]
+          properties:
+            file:
+              $ref: "#/components/schemas/StoredFile"
+            upload:
+              $ref: "#/components/schemas/PresignedRequest"
+    StoredFileResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/StoredFile"
+    DownloadURLResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [file, url, expires_at]
+          properties:
+            file:
+              $ref: "#/components/schemas/StoredFile"
+            url:
+              type: string
+            expires_at:
+              type: string
+              format: date-time
     # +gen:feature-schemas

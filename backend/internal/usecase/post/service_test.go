@@ -12,7 +12,7 @@ import (
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
 )
 
-func TestPostCRUDAndOwnership(t *testing.T) {
+func TestPostCRUDAndTeamRoles(t *testing.T) {
 	store, err := memory.NewSeededStore()
 	if err != nil {
 		t.Fatalf("seed store: %v", err)
@@ -20,14 +20,18 @@ func TestPostCRUDAndOwnership(t *testing.T) {
 	cacheStore := cache.NewMemoryStore()
 	svc := postuc.NewService(store.PostRepo()).WithCache(cacheStore)
 	ctx := context.Background()
+	sharedScope := domain.MustTeamScope(memory.DemoSharedTeamID)
 
-	created, err := svc.Create(ctx, memory.DemoUserID, postuc.CreateInput{
+	created, err := svc.Create(ctx, sharedScope, memory.DemoUserID, postuc.CreateInput{
 		Title:     "My New Post",
 		Content:   "Clean architecture makes testing easy.",
 		Published: true,
 	})
 	if err != nil {
 		t.Fatalf("create post: %v", err)
+	}
+	if created.TeamID != memory.DemoSharedTeamID {
+		t.Fatalf("expected post team_id %q, got %q", memory.DemoSharedTeamID, created.TeamID)
 	}
 
 	// GetByID populates cache
@@ -39,43 +43,43 @@ func TestPostCRUDAndOwnership(t *testing.T) {
 		t.Fatalf("expected post to be cached after GetByID, got %v", err)
 	}
 
-	// Another member cannot update or delete DemoUser's post
+	// Another regular member in the same team cannot update or delete DemoUser's post
 	otherTitle := "Hijacked Title"
-	_, err = svc.Update(ctx, memory.SecondUserID, domain.RoleMember, created.ID, postuc.UpdateInput{Title: &otherTitle})
+	_, err = svc.Update(ctx, sharedScope, created.ID, memory.SecondUserID, domain.RoleMember, domain.TeamRoleMember, postuc.UpdateInput{Title: &otherTitle})
 	if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindForbidden {
 		t.Fatalf("expected forbidden error on update, got %v", err)
 	}
-	err = svc.Delete(ctx, memory.SecondUserID, domain.RoleMember, created.ID)
+	err = svc.Delete(ctx, sharedScope, created.ID, memory.SecondUserID, domain.RoleMember, domain.TeamRoleMember)
 	if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindForbidden {
 		t.Fatalf("expected forbidden error on delete, got %v", err)
 	}
 
-	// Owner can update and cache is invalidated
+	// Author can update and cache is invalidated
 	goodTitle := "Updated Clean Post"
-	updated, err := svc.Update(ctx, memory.DemoUserID, domain.RoleMember, created.ID, postuc.UpdateInput{Title: &goodTitle})
+	updated, err := svc.Update(ctx, sharedScope, created.ID, memory.DemoUserID, domain.RoleMember, domain.TeamRoleMember, postuc.UpdateInput{Title: &goodTitle})
 	if err != nil || updated.Title != goodTitle {
-		t.Fatalf("expected owner update to succeed, got %v", err)
+		t.Fatalf("expected author update to succeed, got %v", err)
 	}
 	if _, err := cacheStore.Get(ctx, "post:"+created.ID); !errors.Is(err, cache.ErrCacheMiss) {
 		t.Fatalf("expected cache entry to be invalidated on update, got %v", err)
 	}
 
-	// Admin can update another user's post
-	adminTitle := "Moderated By Admin"
-	moderated, err := svc.Update(ctx, memory.AdminUserID, domain.RoleAdmin, created.ID, postuc.UpdateInput{Title: &adminTitle})
-	if err != nil || moderated.Title != adminTitle {
-		t.Fatalf("expected admin update to succeed, got %v", err)
+	// Team owner can update another member's post in the same team
+	ownerTitle := "Moderated By Team Owner"
+	moderated, err := svc.Update(ctx, sharedScope, created.ID, memory.AdminUserID, domain.RoleMember, domain.TeamRoleOwner, postuc.UpdateInput{Title: &ownerTitle})
+	if err != nil || moderated.Title != ownerTitle {
+		t.Fatalf("expected team owner update to succeed, got %v", err)
 	}
 
 	pub := true
-	items, total, err := svc.List(ctx, domain.PostFilter{Limit: 10, Offset: 0, Published: &pub, Search: "Moderated By Admin"})
+	items, total, err := svc.List(ctx, domain.PostFilter{Limit: 10, Offset: 0, Published: &pub, Search: "Moderated By Team Owner"})
 	if err != nil || total != 1 || len(items) != 1 {
 		t.Fatalf("expected 1 search result, got len=%d total=%d err=%v", len(items), total, err)
 	}
 
-	// Populate cache again, then admin deletes and cache is invalidated
+	// Populate cache again, then delete and verify cache invalidation
 	_, _ = svc.GetByID(ctx, created.ID)
-	if err := svc.Delete(ctx, memory.AdminUserID, domain.RoleAdmin, created.ID); err != nil {
+	if err := svc.Delete(ctx, sharedScope, created.ID, memory.AdminUserID, domain.RoleAdmin, domain.TeamRoleOwner); err != nil {
 		t.Fatalf("admin delete failed: %v", err)
 	}
 	if _, err := cacheStore.Get(ctx, "post:"+created.ID); !errors.Is(err, cache.ErrCacheMiss) {
@@ -83,7 +87,7 @@ func TestPostCRUDAndOwnership(t *testing.T) {
 	}
 }
 
-func TestDraftPrivacyAndListMine(t *testing.T) {
+func TestCrossTeamIsolation(t *testing.T) {
 	store, err := memory.NewSeededStore()
 	if err != nil {
 		t.Fatalf("seed store: %v", err)
@@ -91,40 +95,44 @@ func TestDraftPrivacyAndListMine(t *testing.T) {
 	svc := postuc.NewService(store.PostRepo())
 	ctx := context.Background()
 
-	draftID := "aaaa3333-3333-4333-8333-333333333333"
+	teamA := domain.MustTeamScope("personal-" + memory.DemoUserID)
+	teamB := domain.MustTeamScope("personal-" + memory.SecondUserID)
 
-	// Public GetByID hides drafts.
-	if _, err := svc.GetByID(ctx, draftID); err == nil {
-		t.Fatal("expected public GetByID to hide draft post")
-	}
-	// Another member cannot read DemoUser's draft.
-	if _, err := svc.GetByIDForActor(ctx, draftID, memory.SecondUserID, domain.RoleMember); err == nil {
-		t.Fatal("expected another member to be blocked from reading draft")
-	}
-	// Author can read their own draft.
-	if got, err := svc.GetByIDForActor(ctx, draftID, memory.DemoUserID, domain.RoleMember); err != nil || got.ID != draftID {
-		t.Fatalf("expected author to read draft, got id=%q err=%v", got.ID, err)
-	}
-	// Admin can read any draft.
-	if got, err := svc.GetByIDForActor(ctx, draftID, memory.AdminUserID, domain.RoleAdmin); err != nil || got.ID != draftID {
-		t.Fatalf("expected admin to read draft, got id=%q err=%v", got.ID, err)
+	draftA, err := svc.Create(ctx, teamA, memory.DemoUserID, postuc.CreateInput{
+		Title:     "Team A Secret Draft",
+		Content:   "Only visible in Team A.",
+		Published: false,
+	})
+	if err != nil {
+		t.Fatalf("create draft in team A: %v", err)
 	}
 
-	// Public List returns only published posts even when published=false is requested.
-	pubFalse := false
-	items, total, err := svc.List(ctx, domain.PostFilter{Limit: 20, Published: &pubFalse})
-	if err != nil || total != 0 || len(items) != 0 {
-		t.Fatalf("expected public List with published=false to return empty, got len=%d total=%d err=%v", len(items), total, err)
+	// Team B member listing their team never sees Team A records.
+	itemsB, _, err := svc.ListMine(ctx, teamB, memory.SecondUserID, domain.RoleMember, domain.TeamRoleOwner, domain.PostFilter{Limit: 20})
+	if err != nil {
+		t.Fatalf("team B list failed: %v", err)
+	}
+	for _, item := range itemsB {
+		if item.ID == draftA.ID || item.TeamID != teamB.TeamID() {
+			t.Fatalf("team B list leaked cross-team record: %+v", item)
+		}
 	}
 
-	// ListMine returns drafts for the author.
-	mine, mineTotal, err := svc.ListMine(ctx, memory.DemoUserID, domain.RoleMember, domain.PostFilter{Limit: 20, Published: &pubFalse})
-	if err != nil || mineTotal != 1 || len(mine) != 1 || mine[0].ID != draftID {
-		t.Fatalf("expected author ListMine to return their draft, got len=%d total=%d err=%v", len(mine), mineTotal, err)
+	// Team B owner cannot read Team A's draft.
+	if _, err := svc.GetByIDForActor(ctx, draftA.ID, memory.SecondUserID, domain.RoleMember, teamB.TeamID(), domain.TeamRoleOwner); err == nil {
+		t.Fatal("expected team B owner to be blocked from reading team A draft")
 	}
-	// Another member's ListMine does not include DemoUser's draft.
-	other, otherTotal, err := svc.ListMine(ctx, memory.SecondUserID, domain.RoleMember, domain.PostFilter{Limit: 20, Published: &pubFalse})
-	if err != nil || otherTotal != 0 || len(other) != 0 {
-		t.Fatalf("expected other member ListMine to return 0 drafts, got len=%d total=%d err=%v", len(other), otherTotal, err)
+
+	// Team B owner cannot update Team A's post even as team owner of Team B.
+	newTitle := "Cross-team hijack"
+	_, err = svc.Update(ctx, teamB, draftA.ID, memory.SecondUserID, domain.RoleMember, domain.TeamRoleOwner, postuc.UpdateInput{Title: &newTitle})
+	if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindNotFound {
+		t.Fatalf("expected not found for cross-team update, got %v", err)
+	}
+
+	// Team B owner cannot delete Team A's post.
+	err = svc.Delete(ctx, teamB, draftA.ID, memory.SecondUserID, domain.RoleMember, domain.TeamRoleOwner)
+	if appErr, ok := apperr.As(err); !ok || appErr.Kind != apperr.KindNotFound {
+		t.Fatalf("expected not found for cross-team delete, got %v", err)
 	}
 }

@@ -15,6 +15,8 @@ import (
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
+	uploaduc "github.com/hgq287/hg-unified/backend/internal/usecase/upload"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 	// +gen:feature-imports
 )
@@ -27,6 +29,8 @@ type RouterOptions struct {
 	UserService        *useruc.Service
 	PostService        *postuc.Service
 	AuditService       *audituc.Service
+	TeamService        *teamuc.Service
+	UploadService      *uploaduc.Service
 	// +gen:feature-router-options
 	CacheStore         cache.Store
 	Metrics            *telemetry.Metrics
@@ -43,6 +47,7 @@ type RouterOptions struct {
 	AppWebURL          string
 	AppAPIURL          string
 	MockOutbox         func() []domain.Job
+	MockStorage        http.Handler
 }
 
 // NewRouter builds the HTTP handler shared by both cmd/api and cmd/mock.
@@ -71,6 +76,8 @@ func NewRouter(opts RouterOptions) http.Handler {
 		users:       opts.UserService,
 		posts:       opts.PostService,
 		audit:       opts.AuditService,
+		teams:       opts.TeamService,
+		uploads:     opts.UploadService,
 		// +gen:feature-handlers-init
 		readyCheck:  opts.ReadyCheck,
 		mode:        mode,
@@ -114,6 +121,9 @@ func NewRouter(opts RouterOptions) http.Handler {
 	if opts.MockMode && opts.MockOutbox != nil {
 		mux.HandleFunc("GET /v1/mock/outbox", h.listMockOutbox)
 	}
+	if opts.MockStorage != nil {
+		mux.Handle("/mock-storage/", opts.MockStorage)
+	}
 
 	// OAuth2
 	mux.HandleFunc("GET /v1/oauth/authorize", requireAuth(opts.JWT, h.oauthAuthorize))
@@ -122,14 +132,36 @@ func NewRouter(opts RouterOptions) http.Handler {
 	// Users
 	mux.HandleFunc("GET /v1/users/me", requireAuth(opts.JWT, h.getMe))
 	mux.HandleFunc("PUT /v1/users/me", requireAuth(opts.JWT, h.updateMe))
+	mux.HandleFunc("PATCH /v1/users/me/avatar", requireAuth(opts.JWT, h.setMyAvatar))
+	mux.HandleFunc("DELETE /v1/users/me/avatar", requireAuth(opts.JWT, h.removeMyAvatar))
 
-	// Posts
+	// Teams, members, and invites
+	mux.HandleFunc("GET /v1/teams", requireAuth(opts.JWT, h.listTeams))
+	mux.HandleFunc("POST /v1/teams", requireAuth(opts.JWT, h.createTeam))
+	mux.HandleFunc("GET /v1/teams/{id}", requireAuth(opts.JWT, h.getTeam))
+	mux.HandleFunc("PATCH /v1/teams/{id}", requireAuth(opts.JWT, h.updateTeam))
+	mux.HandleFunc("DELETE /v1/teams/{id}", requireAuth(opts.JWT, h.deleteTeam))
+	mux.HandleFunc("GET /v1/teams/{id}/members", requireAuth(opts.JWT, h.listTeamMembers))
+	mux.HandleFunc("PATCH /v1/teams/{id}/members/{userId}", requireAuth(opts.JWT, h.updateTeamMemberRole))
+	mux.HandleFunc("DELETE /v1/teams/{id}/members/{userId}", requireAuth(opts.JWT, h.removeTeamMember))
+	mux.HandleFunc("POST /v1/teams/{id}/leave", requireAuth(opts.JWT, h.leaveTeam))
+	mux.HandleFunc("GET /v1/teams/{id}/invites", requireAuth(opts.JWT, h.listTeamInvites))
+	mux.HandleFunc("POST /v1/teams/{id}/invites", routeRateLimit("rl:invite", authLimit, authStore, trusted, requireAuth(opts.JWT, h.createTeamInvite)))
+	mux.HandleFunc("DELETE /v1/teams/{id}/invites/{inviteId}", requireAuth(opts.JWT, h.revokeTeamInvite))
+	mux.HandleFunc("POST /v1/invites/accept", requireAuth(opts.JWT, h.acceptTeamInvite))
+
+	// File uploads (team scoped)
+	mux.HandleFunc("POST /v1/uploads", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.startUpload)))
+	mux.HandleFunc("POST /v1/uploads/{id}/complete", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.completeUpload)))
+	mux.HandleFunc("GET /v1/files/{id}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.getFileDownload)))
+
+	// Posts (mutations and mine are scoped to the active team)
 	mux.HandleFunc("GET /v1/posts", h.listPosts)
-	mux.HandleFunc("GET /v1/posts/mine", requireAuth(opts.JWT, h.listMyPosts))
-	mux.HandleFunc("POST /v1/posts", requireAuth(opts.JWT, h.createPost))
-	mux.HandleFunc("GET /v1/posts/{id}", optionalAuth(opts.JWT, h.getPost))
-	mux.HandleFunc("PUT /v1/posts/{id}", requireAuth(opts.JWT, h.updatePost))
-	mux.HandleFunc("DELETE /v1/posts/{id}", requireAuth(opts.JWT, h.deletePost))
+	mux.HandleFunc("GET /v1/posts/mine", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.listMyPosts)))
+	mux.HandleFunc("POST /v1/posts", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.createPost)))
+	mux.HandleFunc("GET /v1/posts/{id}", optionalAuth(opts.JWT, optionalTeam(opts.TeamService, h.getPost)))
+	mux.HandleFunc("PUT /v1/posts/{id}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.updatePost)))
+	mux.HandleFunc("DELETE /v1/posts/{id}", requireAuth(opts.JWT, requireTeam(opts.TeamService, h.deletePost)))
 
 	// Admin (RBAC: live admin role checked against database)
 	mux.HandleFunc("GET /v1/admin/users", requireAuth(opts.JWT, RequireRole(opts.UserService, h.adminListUsers, domain.RoleAdmin)))

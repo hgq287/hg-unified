@@ -26,6 +26,10 @@ const (
 	DemoClientID      = "hg-web-demo"
 	DemoClientSecret  = "demo-client-secret"
 	DemoRedirectURI   = "http://localhost:5173/oauth/callback"
+	AdminPersonalTeam = "personal-" + AdminUserID
+	DemoPersonalTeam  = "personal-" + DemoUserID
+	SecondPersonalTeam = "personal-" + SecondUserID
+	DemoSharedTeamID  = "team-demo-workspace"
 )
 
 // Store is a thread-safe in-memory store that implements all domain repositories.
@@ -41,6 +45,10 @@ type Store struct {
 	jobs       map[string]domain.Job
 	authTokens map[string]domain.AuthToken
 	identities map[string]domain.UserIdentity
+	teams      map[string]domain.Team
+	members    map[string]map[string]domain.TeamMember
+	invites    map[string]domain.TeamInvite
+	files      map[string]domain.StoredFile
 }
 
 // NewStore creates an empty in-memory store.
@@ -55,6 +63,10 @@ func NewStore() *Store {
 		jobs:       make(map[string]domain.Job),
 		authTokens: make(map[string]domain.AuthToken),
 		identities: make(map[string]domain.UserIdentity),
+		teams:      make(map[string]domain.Team),
+		members:    make(map[string]map[string]domain.TeamMember),
+		invites:    make(map[string]domain.TeamInvite),
+		files:      make(map[string]domain.StoredFile),
 	}
 }
 
@@ -108,12 +120,43 @@ func NewSeededStore() (*Store, error) {
 		UpdatedAt:    now.Add(-24 * time.Hour),
 	}
 
+	// Seed personal teams for every demo user plus a shared Demo Workspace team.
+	for _, u := range []domain.User{s.users[AdminUserID], s.users[DemoUserID], s.users[SecondUserID]} {
+		tid := "personal-" + u.ID
+		s.teams[tid] = domain.Team{
+			ID:         tid,
+			Name:       u.Name + "'s Team",
+			Slug:       tid,
+			IsPersonal: true,
+			CreatedBy:  u.ID,
+			CreatedAt:  u.CreatedAt,
+			UpdatedAt:  u.UpdatedAt,
+		}
+		s.members[tid] = map[string]domain.TeamMember{
+			u.ID: {TeamID: tid, UserID: u.ID, Role: domain.TeamRoleOwner, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt},
+		}
+	}
+	s.teams[DemoSharedTeamID] = domain.Team{
+		ID:         DemoSharedTeamID,
+		Name:       "Demo Workspace",
+		Slug:       "demo-workspace",
+		IsPersonal: false,
+		CreatedBy:  AdminUserID,
+		CreatedAt:  now.Add(-48 * time.Hour),
+		UpdatedAt:  now.Add(-48 * time.Hour),
+	}
+	s.members[DemoSharedTeamID] = map[string]domain.TeamMember{
+		AdminUserID: {TeamID: DemoSharedTeamID, UserID: AdminUserID, Role: domain.TeamRoleOwner, CreatedAt: now.Add(-48 * time.Hour), UpdatedAt: now.Add(-48 * time.Hour)},
+		DemoUserID:  {TeamID: DemoSharedTeamID, UserID: DemoUserID, Role: domain.TeamRoleMember, CreatedAt: now.Add(-47 * time.Hour), UpdatedAt: now.Add(-47 * time.Hour)},
+	}
+
 	seedPosts := []domain.Post{
 		{
 			ID:        "aaaa1111-1111-4111-8111-111111111111",
 			Title:     "Welcome to hg-unified",
 			Content:   "This starter project pairs a clean Go backend with a Vue 3 TypeScript web app. Changes you make in mock mode stay in memory while the server runs.",
 			Published: true,
+			TeamID:    DemoPersonalTeam,
 			AuthorID:  DemoUserID,
 			CreatedAt: now.Add(-6 * time.Hour),
 			UpdatedAt: now.Add(-6 * time.Hour),
@@ -123,6 +166,7 @@ func NewSeededStore() (*Store, error) {
 			Title:     "How clean architecture keeps code simple",
 			Content:   "Domain models and business rules never import HTTP, gRPC, or SQL packages. That makes it easy to swap Postgres for an in-memory mock.",
 			Published: true,
+			TeamID:    DemoPersonalTeam,
 			AuthorID:  DemoUserID,
 			CreatedAt: now.Add(-4 * time.Hour),
 			UpdatedAt: now.Add(-4 * time.Hour),
@@ -132,6 +176,7 @@ func NewSeededStore() (*Store, error) {
 			Title:     "Draft: Notes for our next release",
 			Content:   "Working checklist: add more endpoints, review Postman mock examples, and connect CI checks.",
 			Published: false,
+			TeamID:    DemoPersonalTeam,
 			AuthorID:  DemoUserID,
 			CreatedAt: now.Add(-2 * time.Hour),
 			UpdatedAt: now.Add(-2 * time.Hour),
@@ -141,6 +186,7 @@ func NewSeededStore() (*Store, error) {
 			Title:     "Streaming posts with gRPC",
 			Content:   "PostService uses the exact same post use case as REST, so validation and ownership rules stay in one place.",
 			Published: true,
+			TeamID:    SecondPersonalTeam,
 			AuthorID:  SecondUserID,
 			CreatedAt: now.Add(-1 * time.Hour),
 			UpdatedAt: now.Add(-1 * time.Hour),
@@ -266,6 +312,19 @@ func (s *Store) UpdatePassword(_ context.Context, id, passwordHash string, updat
 	return nil
 }
 
+func (s *Store) UpdateAvatar(_ context.Context, id, avatarFileID string, updatedAt time.Time) (domain.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[id]
+	if !ok {
+		return domain.User{}, apperr.NotFound("User not found.")
+	}
+	u.AvatarFileID = strings.TrimSpace(avatarFileID)
+	u.UpdatedAt = updatedAt
+	s.users[id] = u
+	return u, nil
+}
+
 func (s *Store) MarkEmailVerified(_ context.Context, id string, verifiedAt time.Time) (domain.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -305,6 +364,12 @@ func (s *Store) AuthTokenRepo() domain.AuthTokenRepository { return &authTokenRe
 // IdentityRepo returns a domain.UserIdentityRepository view over this store.
 func (s *Store) IdentityRepo() domain.UserIdentityRepository { return &identityRepo{s: s} }
 
+// TeamRepo returns a domain.TeamRepository view over this store.
+func (s *Store) TeamRepo() domain.TeamRepository { return &teamRepo{s: s} }
+
+// FileRepo returns a domain.FileRepository view over this store.
+func (s *Store) FileRepo() domain.FileRepository { return &fileRepo{s: s} }
+
 // ListJobs returns all stored jobs sorted newest first (used by mock outbox and tests).
 func (s *Store) ListJobs() []domain.Job {
 	s.mu.RLock()
@@ -321,9 +386,13 @@ func (s *Store) ListJobs() []domain.Job {
 
 type postRepo struct{ s *Store }
 
-func (r *postRepo) Create(_ context.Context, p domain.Post) (domain.Post, error) {
+func (r *postRepo) Create(_ context.Context, scope domain.TeamScope, p domain.Post) (domain.Post, error) {
+	if scope.IsZero() {
+		return domain.Post{}, apperr.BadRequest("Team scope is required.")
+	}
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
+	p.TeamID = scope.TeamID()
 	r.s.posts[p.ID] = p
 	return p, nil
 }
@@ -338,13 +407,43 @@ func (r *postRepo) FindByID(_ context.Context, id string) (domain.Post, error) {
 	return p, nil
 }
 
-func (r *postRepo) List(_ context.Context, filter domain.PostFilter) ([]domain.Post, int, error) {
+func (r *postRepo) FindByIDInTeam(_ context.Context, scope domain.TeamScope, id string) (domain.Post, error) {
+	if scope.IsZero() {
+		return domain.Post{}, apperr.BadRequest("Team scope is required.")
+	}
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	p, ok := r.s.posts[id]
+	if !ok || p.TeamID != scope.TeamID() {
+		return domain.Post{}, apperr.NotFound("Post not found.")
+	}
+	return p, nil
+}
+
+func (r *postRepo) ListPublic(_ context.Context, filter domain.PostFilter) ([]domain.Post, int, error) {
+	pub := true
+	filter.Published = &pub
+	return r.listWithFilter(filter)
+}
+
+func (r *postRepo) ListByTeam(_ context.Context, scope domain.TeamScope, filter domain.PostFilter) ([]domain.Post, int, error) {
+	if scope.IsZero() {
+		return nil, 0, apperr.BadRequest("Team scope is required.")
+	}
+	filter.TeamID = scope.TeamID()
+	return r.listWithFilter(filter)
+}
+
+func (r *postRepo) listWithFilter(filter domain.PostFilter) ([]domain.Post, int, error) {
 	r.s.mu.RLock()
 	defer r.s.mu.RUnlock()
 
 	searchLower := strings.ToLower(filter.Search)
 	matched := make([]domain.Post, 0, len(r.s.posts))
 	for _, p := range r.s.posts {
+		if filter.TeamID != "" && p.TeamID != filter.TeamID {
+			continue
+		}
 		if filter.AuthorID != "" && p.AuthorID != filter.AuthorID {
 			continue
 		}
@@ -375,20 +474,29 @@ func (r *postRepo) List(_ context.Context, filter domain.PostFilter) ([]domain.P
 	return matched[filter.Offset:end], total, nil
 }
 
-func (r *postRepo) Update(_ context.Context, p domain.Post) (domain.Post, error) {
+func (r *postRepo) Update(_ context.Context, scope domain.TeamScope, p domain.Post) (domain.Post, error) {
+	if scope.IsZero() {
+		return domain.Post{}, apperr.BadRequest("Team scope is required.")
+	}
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
-	if _, ok := r.s.posts[p.ID]; !ok {
+	existing, ok := r.s.posts[p.ID]
+	if !ok || existing.TeamID != scope.TeamID() {
 		return domain.Post{}, apperr.NotFound("Post not found.")
 	}
+	p.TeamID = scope.TeamID()
 	r.s.posts[p.ID] = p
 	return p, nil
 }
 
-func (r *postRepo) Delete(_ context.Context, id string) error {
+func (r *postRepo) Delete(_ context.Context, scope domain.TeamScope, id string) error {
+	if scope.IsZero() {
+		return apperr.BadRequest("Team scope is required.")
+	}
 	r.s.mu.Lock()
 	defer r.s.mu.Unlock()
-	if _, ok := r.s.posts[id]; !ok {
+	existing, ok := r.s.posts[id]
+	if !ok || existing.TeamID != scope.TeamID() {
 		return apperr.NotFound("Post not found.")
 	}
 	delete(r.s.posts, id)
@@ -874,4 +982,358 @@ func (r *identityRepo) ListByUser(_ context.Context, userID string) ([]domain.Us
 		}
 	}
 	return out, nil
+}
+
+type teamRepo struct{ s *Store }
+
+func (r *teamRepo) Create(_ context.Context, team domain.Team, owner domain.TeamMember) (domain.Team, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	slug := strings.ToLower(team.Slug)
+	for _, existing := range r.s.teams {
+		if strings.ToLower(existing.Slug) == slug {
+			return domain.Team{}, apperr.Conflict("A team with that slug already exists.")
+		}
+	}
+	team.Slug = slug
+	r.s.teams[team.ID] = team
+	if r.s.members[team.ID] == nil {
+		r.s.members[team.ID] = make(map[string]domain.TeamMember)
+	}
+	owner.TeamID = team.ID
+	r.s.members[team.ID][owner.UserID] = owner
+	team.Role = owner.Role
+	return team, nil
+}
+
+func (r *teamRepo) FindByID(_ context.Context, id string) (domain.Team, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	t, ok := r.s.teams[id]
+	if !ok {
+		return domain.Team{}, apperr.NotFound("Team not found.")
+	}
+	return t, nil
+}
+
+func (r *teamRepo) FindPersonalByUser(_ context.Context, userID string) (domain.Team, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	for _, t := range r.s.teams {
+		if t.IsPersonal && t.CreatedBy == userID {
+			if m, ok := r.s.members[t.ID][userID]; ok {
+				t.Role = m.Role
+				return t, nil
+			}
+		}
+	}
+	return domain.Team{}, apperr.NotFound("Personal team not found.")
+}
+
+func (r *teamRepo) ListByUser(_ context.Context, userID string) ([]domain.Team, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	out := make([]domain.Team, 0)
+	for tid, mset := range r.s.members {
+		m, ok := mset[userID]
+		if !ok {
+			continue
+		}
+		if t, exists := r.s.teams[tid]; exists {
+			t.Role = m.Role
+			out = append(out, t)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsPersonal != out[j].IsPersonal {
+			return out[i].IsPersonal
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (r *teamRepo) Update(_ context.Context, team domain.Team) (domain.Team, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	existing, ok := r.s.teams[team.ID]
+	if !ok {
+		return domain.Team{}, apperr.NotFound("Team not found.")
+	}
+	slug := strings.ToLower(team.Slug)
+	for id, other := range r.s.teams {
+		if id != team.ID && strings.ToLower(other.Slug) == slug {
+			return domain.Team{}, apperr.Conflict("A team with that slug already exists.")
+		}
+	}
+	existing.Name = team.Name
+	existing.Slug = slug
+	existing.UpdatedAt = team.UpdatedAt
+	r.s.teams[team.ID] = existing
+	return existing, nil
+}
+
+func (r *teamRepo) Delete(_ context.Context, id string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if _, ok := r.s.teams[id]; !ok {
+		return apperr.NotFound("Team not found.")
+	}
+	delete(r.s.teams, id)
+	delete(r.s.members, id)
+	for pid, p := range r.s.posts {
+		if p.TeamID == id {
+			delete(r.s.posts, pid)
+		}
+	}
+	for iid, inv := range r.s.invites {
+		if inv.TeamID == id {
+			delete(r.s.invites, iid)
+		}
+	}
+	return nil
+}
+
+func (r *teamRepo) GetMember(_ context.Context, teamID, userID string) (domain.TeamMember, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	m, ok := r.s.members[teamID][userID]
+	if !ok {
+		return domain.TeamMember{}, apperr.NotFound("Team member not found.")
+	}
+	return m, nil
+}
+
+func (r *teamRepo) AddMember(_ context.Context, member domain.TeamMember) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.s.members[member.TeamID] == nil {
+		r.s.members[member.TeamID] = make(map[string]domain.TeamMember)
+	}
+	if _, exists := r.s.members[member.TeamID][member.UserID]; !exists {
+		r.s.members[member.TeamID][member.UserID] = member
+	}
+	return nil
+}
+
+func (r *teamRepo) UpdateMemberRole(_ context.Context, teamID, userID, role string, updatedAt time.Time) (domain.TeamMember, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	m, ok := r.s.members[teamID][userID]
+	if !ok {
+		return domain.TeamMember{}, apperr.NotFound("Team member not found.")
+	}
+	m.Role = role
+	m.UpdatedAt = updatedAt
+	r.s.members[teamID][userID] = m
+	return m, nil
+}
+
+func (r *teamRepo) RemoveMember(_ context.Context, teamID, userID string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if _, ok := r.s.members[teamID][userID]; !ok {
+		return apperr.NotFound("Team member not found.")
+	}
+	delete(r.s.members[teamID], userID)
+	return nil
+}
+
+func (r *teamRepo) ListMembers(_ context.Context, teamID string) ([]domain.TeamMemberWithUser, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	out := make([]domain.TeamMemberWithUser, 0)
+	for _, m := range r.s.members[teamID] {
+		u, ok := r.s.users[m.UserID]
+		if !ok {
+			continue
+		}
+		out = append(out, domain.TeamMemberWithUser{
+			TeamID:    m.TeamID,
+			UserID:    m.UserID,
+			Role:      m.Role,
+			Name:      u.Name,
+			Email:     u.Email,
+			CreatedAt: m.CreatedAt,
+		})
+	}
+	roleRank := func(role string) int {
+		switch role {
+		case domain.TeamRoleOwner:
+			return 0
+		case domain.TeamRoleAdmin:
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if roleRank(out[i].Role) != roleRank(out[j].Role) {
+			return roleRank(out[i].Role) < roleRank(out[j].Role)
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (r *teamRepo) CountOwners(_ context.Context, teamID string) (int, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	count := 0
+	for _, m := range r.s.members[teamID] {
+		if m.Role == domain.TeamRoleOwner {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *teamRepo) CreateInvite(_ context.Context, invite domain.TeamInvite) (domain.TeamInvite, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	invite.Email = strings.ToLower(invite.Email)
+	r.s.invites[invite.ID] = invite
+	return invite, nil
+}
+
+func (r *teamRepo) ListPendingInvites(_ context.Context, teamID string, now time.Time) ([]domain.TeamInvite, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	out := make([]domain.TeamInvite, 0)
+	for _, inv := range r.s.invites {
+		if inv.TeamID == teamID && inv.AcceptedAt == nil && inv.RevokedAt == nil && inv.ExpiresAt.After(now) {
+			out = append(out, inv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (r *teamRepo) FindInviteByHash(_ context.Context, tokenHash string) (domain.TeamInvite, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	for _, inv := range r.s.invites {
+		if inv.TokenHash == tokenHash {
+			return inv, nil
+		}
+	}
+	return domain.TeamInvite{}, apperr.NotFound("Invite not found.")
+}
+
+func (r *teamRepo) MarkInviteAccepted(_ context.Context, inviteID string, acceptedAt time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	inv, ok := r.s.invites[inviteID]
+	if !ok || inv.AcceptedAt != nil || inv.RevokedAt != nil {
+		return apperr.BadRequest("Invite has already been used or revoked.")
+	}
+	t := acceptedAt
+	inv.AcceptedAt = &t
+	r.s.invites[inviteID] = inv
+	return nil
+}
+
+func (r *teamRepo) RevokeInvite(_ context.Context, teamID, inviteID string, revokedAt time.Time) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	inv, ok := r.s.invites[inviteID]
+	if !ok || inv.TeamID != teamID || inv.AcceptedAt != nil || inv.RevokedAt != nil {
+		return apperr.NotFound("Pending invite not found.")
+	}
+	t := revokedAt
+	inv.RevokedAt = &t
+	r.s.invites[inviteID] = inv
+	return nil
+}
+
+type fileRepo struct{ s *Store }
+
+func (r *fileRepo) Create(_ context.Context, scope domain.TeamScope, f domain.StoredFile) (domain.StoredFile, error) {
+	if scope.IsZero() {
+		return domain.StoredFile{}, apperr.BadRequest("Team scope is required.")
+	}
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	f.TeamID = scope.TeamID()
+	r.s.files[f.ID] = f
+	return f, nil
+}
+
+func (r *fileRepo) FindByID(_ context.Context, scope domain.TeamScope, id string) (domain.StoredFile, error) {
+	if scope.IsZero() {
+		return domain.StoredFile{}, apperr.BadRequest("Team scope is required.")
+	}
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	f, ok := r.s.files[id]
+	if !ok || f.TeamID != scope.TeamID() {
+		return domain.StoredFile{}, apperr.NotFound("File not found.")
+	}
+	return f, nil
+}
+
+func (r *fileRepo) FindByIDAnyTeam(_ context.Context, id string) (domain.StoredFile, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	f, ok := r.s.files[id]
+	if !ok {
+		return domain.StoredFile{}, apperr.NotFound("File not found.")
+	}
+	return f, nil
+}
+
+func (r *fileRepo) MarkReady(_ context.Context, scope domain.TeamScope, id string, sizeBytes int64, contentType string, updatedAt time.Time) (domain.StoredFile, error) {
+	if scope.IsZero() {
+		return domain.StoredFile{}, apperr.BadRequest("Team scope is required.")
+	}
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	f, ok := r.s.files[id]
+	if !ok || f.TeamID != scope.TeamID() {
+		return domain.StoredFile{}, apperr.NotFound("File not found.")
+	}
+	f.Status = domain.FileStatusReady
+	f.SizeBytes = sizeBytes
+	f.ContentType = contentType
+	f.UpdatedAt = updatedAt
+	r.s.files[id] = f
+	return f, nil
+}
+
+func (r *fileRepo) Delete(_ context.Context, scope domain.TeamScope, id string) error {
+	if scope.IsZero() {
+		return apperr.BadRequest("Team scope is required.")
+	}
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	f, ok := r.s.files[id]
+	if !ok || f.TeamID != scope.TeamID() {
+		return apperr.NotFound("File not found.")
+	}
+	delete(r.s.files, id)
+	return nil
+}
+
+func (r *fileRepo) ListStalePending(_ context.Context, olderThan time.Time, limit int) ([]domain.StoredFile, error) {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+	out := make([]domain.StoredFile, 0)
+	for _, f := range r.s.files {
+		if f.Status == domain.FileStatusPending && f.CreatedAt.Before(olderThan) {
+			out = append(out, f)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *fileRepo) DeleteByID(_ context.Context, id string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	delete(r.s.files, id)
+	return nil
 }

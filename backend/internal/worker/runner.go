@@ -224,6 +224,19 @@ func (r *Runner) scheduleCleanup(ctx context.Context) {
 			if err != nil {
 				r.log.Warn("failed to schedule token cleanup job", "error", err)
 			}
+			_, err = r.repo.Enqueue(ctx, domain.Job{
+				ID:          uuid.NewString(),
+				Kind:        JobKindUploadsCleanup,
+				Payload:     []byte("{}"),
+				Status:      domain.JobStatusPending,
+				MaxAttempts: 3,
+				RunAt:       now,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			})
+			if err != nil {
+				r.log.Warn("failed to schedule uploads cleanup job", "error", err)
+			}
 		}
 	}
 }

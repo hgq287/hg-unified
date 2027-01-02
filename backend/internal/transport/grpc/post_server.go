@@ -8,6 +8,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
 	"google.golang.org/grpc"
 )
 
@@ -17,18 +18,18 @@ type PostServer struct {
 	posts *postuc.Service
 }
 
-// NewServer creates a gRPC server with auth interceptors and PostService registered.
-func NewServer(jwt *security.JWTManager, posts *postuc.Service) *grpc.Server {
+// NewServer creates a gRPC server with auth + team interceptors and PostService registered.
+func NewServer(jwt *security.JWTManager, posts *postuc.Service, teams *teamuc.Service) *grpc.Server {
 	srv := grpc.NewServer(
-		grpc.UnaryInterceptor(UnaryAuthInterceptor(jwt)),
-		grpc.StreamInterceptor(StreamAuthInterceptor(jwt)),
+		grpc.UnaryInterceptor(UnaryAuthInterceptor(jwt, teams)),
+		grpc.StreamInterceptor(StreamAuthInterceptor(jwt, teams)),
 	)
 	postsv1.RegisterPostServiceServer(srv, &PostServer{posts: posts})
 	return srv
 }
 
 func (s *PostServer) CreatePost(ctx context.Context, req *postsv1.CreatePostRequest) (*postsv1.CreatePostResponse, error) {
-	created, err := s.posts.Create(ctx, UserIDFromContext(ctx), postuc.CreateInput{
+	created, err := s.posts.Create(ctx, TeamScopeFromContext(ctx), UserIDFromContext(ctx), postuc.CreateInput{
 		Title:     req.GetTitle(),
 		Content:   req.GetContent(),
 		Published: true,
@@ -42,10 +43,18 @@ func (s *PostServer) CreatePost(ctx context.Context, req *postsv1.CreatePostRequ
 func (s *PostServer) UpdatePost(ctx context.Context, req *postsv1.UpdatePostRequest) (*postsv1.UpdatePostResponse, error) {
 	title := req.GetTitle()
 	content := req.GetContent()
-	updated, err := s.posts.Update(ctx, UserIDFromContext(ctx), UserRoleFromContext(ctx), req.GetId(), postuc.UpdateInput{
-		Title:   &title,
-		Content: &content,
-	})
+	updated, err := s.posts.Update(
+		ctx,
+		TeamScopeFromContext(ctx),
+		req.GetId(),
+		UserIDFromContext(ctx),
+		UserRoleFromContext(ctx),
+		TeamRoleFromContext(ctx),
+		postuc.UpdateInput{
+			Title:   &title,
+			Content: &content,
+		},
+	)
 	if err != nil {
 		return nil, apperr.ToGRPC(err)
 	}

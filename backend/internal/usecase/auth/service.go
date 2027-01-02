@@ -15,6 +15,8 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	"github.com/hgq287/hg-unified/backend/internal/platform/validation"
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
+	uploaduc "github.com/hgq287/hg-unified/backend/internal/usecase/upload"
 )
 
 const (
@@ -80,6 +82,8 @@ type Service struct {
 	authTokens               domain.AuthTokenRepository
 	identities               domain.UserIdentityRepository
 	socialProviders          map[string]SocialProvider
+	teams                    *teamuc.Service
+	uploads                  *uploaduc.Service
 	requireEmailVerification bool
 }
 
@@ -99,6 +103,18 @@ func NewService(
 		refreshTTL:      refreshTTL,
 		socialProviders: make(map[string]SocialProvider),
 	}
+}
+
+// WithTeams attaches an optional team service so every new user receives a personal team.
+func (s *Service) WithTeams(teams *teamuc.Service) *Service {
+	s.teams = teams
+	return s
+}
+
+// WithUploads attaches an optional upload service to populate signed avatar URLs on auth responses.
+func (s *Service) WithUploads(uploads *uploaduc.Service) *Service {
+	s.uploads = uploads
+	return s
 }
 
 // WithAudit attaches an optional audit log service.
@@ -194,6 +210,11 @@ func (s *Service) SignUp(ctx context.Context, in SignUpInput) (domain.AuthResult
 		return domain.AuthResult{}, err
 	}
 
+	if s.teams != nil {
+		if _, teamErr := s.teams.EnsurePersonalTeam(ctx, created); teamErr != nil {
+			return domain.AuthResult{}, teamErr
+		}
+	}
 	s.audit.Record(ctx, created.ID, "auth.signup", "user", created.ID, map[string]any{
 		"email": created.Email,
 		"role":  created.Role,

@@ -17,6 +17,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/security"
 	"github.com/hgq287/hg-unified/backend/internal/platform/validation"
 	pgrepo "github.com/hgq287/hg-unified/backend/internal/repository/postgres"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
 )
 
 func main() {
@@ -125,5 +126,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	teamSvc := teamuc.NewService(pgrepo.NewTeamRepository(pool), userRepo)
+	if _, err := teamSvc.EnsurePersonalTeam(ctx, created); err != nil {
+		fmt.Fprintf(os.Stderr, "create personal team for admin: %v\n", err)
+		os.Exit(1)
+	}
 	fmt.Printf("Created admin user %s (%s).\n", created.Email, created.ID)
 }

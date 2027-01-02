@@ -9,6 +9,7 @@ import (
 	"github.com/hgq287/hg-unified/backend/internal/platform/apperr"
 	"github.com/hgq287/hg-unified/backend/internal/platform/validation"
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
+	uploaduc "github.com/hgq287/hg-unified/backend/internal/usecase/upload"
 )
 
 // UpdateProfileInput holds fields a user can update on their own profile.
@@ -17,10 +18,11 @@ type UpdateProfileInput struct {
 	Email *string `json:"email"`
 }
 
-// Service handles user profile and admin user-management business rules.
+// Service handles user profile, avatar, and admin user-management business rules.
 type Service struct {
-	users domain.UserRepository
-	audit *audituc.Service
+	users   domain.UserRepository
+	audit   *audituc.Service
+	uploads *uploaduc.Service
 }
 
 // NewService creates a new user use case service.
@@ -34,12 +36,29 @@ func (s *Service) WithAudit(audit *audituc.Service) *Service {
 	return s
 }
 
+// WithUploads attaches an optional upload service for avatar validation and URL signing.
+func (s *Service) WithUploads(uploads *uploaduc.Service) *Service {
+	s.uploads = uploads
+	return s
+}
+
+func (s *Service) enrichAvatar(ctx context.Context, u domain.User) domain.User {
+	if s.uploads != nil && u.AvatarFileID != "" {
+		u.AvatarURL = s.uploads.SignAvatarURL(ctx, u.AvatarFileID)
+	}
+	return u
+}
+
 // GetProfile returns the signed-in user's profile.
 func (s *Service) GetProfile(ctx context.Context, userID string) (domain.User, error) {
 	if strings.TrimSpace(userID) == "" {
 		return domain.User{}, apperr.Unauthorized("You must be signed in.")
 	}
-	return s.users.FindByID(ctx, userID)
+	u, err := s.users.FindByID(ctx, userID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	return s.enrichAvatar(ctx, u), nil
 }
 
 // UpdateProfile updates the signed-in user's name and/or email.
@@ -80,7 +99,51 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, in UpdatePro
 	}
 
 	existing.UpdatedAt = time.Now().UTC()
-	return s.users.Update(ctx, existing)
+	updated, err := s.users.Update(ctx, existing)
+	if err != nil {
+		return domain.User{}, err
+	}
+	return s.enrichAvatar(ctx, updated), nil
+}
+
+// SetAvatar links a ready uploaded avatar file owned by userID as their avatar.
+func (s *Service) SetAvatar(ctx context.Context, userID, fileID string) (domain.User, error) {
+	if strings.TrimSpace(userID) == "" {
+		return domain.User{}, apperr.Unauthorized("You must be signed in.")
+	}
+	if strings.TrimSpace(fileID) == "" {
+		return domain.User{}, apperr.Validation("Please check the highlighted fields.", map[string]string{
+			"file_id": "File ID is required.",
+		})
+	}
+	if s.uploads == nil {
+		return domain.User{}, apperr.Unavailable("File uploads are not configured.", nil)
+	}
+	f, err := s.uploads.ValidateUserAvatarFile(ctx, userID, fileID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	updated, err := s.users.UpdateAvatar(ctx, userID, f.ID, time.Now().UTC())
+	if err != nil {
+		return domain.User{}, err
+	}
+	s.audit.Record(ctx, userID, "user.avatar_updated", "user", userID, map[string]any{
+		"file_id": f.ID,
+	})
+	return s.enrichAvatar(ctx, updated), nil
+}
+
+// RemoveAvatar clears the signed-in user's avatar.
+func (s *Service) RemoveAvatar(ctx context.Context, userID string) (domain.User, error) {
+	if strings.TrimSpace(userID) == "" {
+		return domain.User{}, apperr.Unauthorized("You must be signed in.")
+	}
+	updated, err := s.users.UpdateAvatar(ctx, userID, "", time.Now().UTC())
+	if err != nil {
+		return domain.User{}, err
+	}
+	s.audit.Record(ctx, userID, "user.avatar_removed", "user", userID, nil)
+	return updated, nil
 }
 
 // ListUsers returns a paginated list of all users (for admin endpoints).
@@ -94,10 +157,17 @@ func (s *Service) ListUsers(ctx context.Context, filter domain.UserFilter) ([]do
 	if filter.Offset < 0 {
 		filter.Offset = 0
 	}
-	return s.users.List(ctx, filter)
+	users, total, err := s.users.List(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range users {
+		users[i] = s.enrichAvatar(ctx, users[i])
+	}
+	return users, total, nil
 }
 
-// UpdateRole changes a user's role and records an audit log entry.
+// UpdateRole changes a user's platform role and records an audit log entry.
 func (s *Service) UpdateRole(ctx context.Context, actorID, targetUserID, newRole string) (domain.User, error) {
 	if strings.TrimSpace(actorID) == "" {
 		return domain.User{}, apperr.Unauthorized("You must be signed in.")
@@ -126,5 +196,5 @@ func (s *Service) UpdateRole(ctx context.Context, actorID, targetUserID, newRole
 		"previous_role": existing.Role,
 		"new_role":      updated.Role,
 	})
-	return updated, nil
+	return s.enrichAvatar(ctx, updated), nil
 }

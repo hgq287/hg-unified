@@ -39,6 +39,7 @@ export interface ApiClientOptions {
   fetchImpl?: typeof fetch;
   storage: TokenStorage;
   getCsrfToken?: () => string | null;
+  getActiveTeamId?: () => string | null;
   onAuthExpired?: () => void;
 }
 
@@ -122,6 +123,12 @@ export function createApiClient(opts: ApiClientOptions) {
       if (token) {
         headers.Authorization = `Bearer ${token}`;
       }
+      if (!headers["X-Team-ID"] && opts.getActiveTeamId) {
+        const activeTeamId = opts.getActiveTeamId();
+        if (activeTeamId) {
+          headers["X-Team-ID"] = activeTeamId;
+        }
+      }
     }
 
     if (options.csrf) {
@@ -198,6 +205,30 @@ export const memoryTokenStorage: TokenStorage = {
   },
 };
 
+const ACTIVE_TEAM_KEY = "hg_active_team_id";
+let inMemoryActiveTeamId: string | null = null;
+
+export const activeTeamStorage = {
+  get(): string | null {
+    if (inMemoryActiveTeamId) return inMemoryActiveTeamId;
+    if (typeof window !== "undefined" && window.localStorage) {
+      inMemoryActiveTeamId = window.localStorage.getItem(ACTIVE_TEAM_KEY);
+    }
+    return inMemoryActiveTeamId;
+  },
+  set(teamId: string | null) {
+    inMemoryActiveTeamId = teamId;
+    if (typeof window !== "undefined" && window.localStorage) {
+      if (teamId) {
+        window.localStorage.setItem(ACTIVE_TEAM_KEY, teamId);
+      } else {
+        window.localStorage.removeItem(ACTIVE_TEAM_KEY);
+      }
+    }
+  },
+};
+
 export const apiClient = createApiClient({
   storage: memoryTokenStorage,
+  getActiveTeamId: () => activeTeamStorage.get(),
 });

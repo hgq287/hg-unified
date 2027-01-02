@@ -75,3 +75,24 @@ func VerifyEmailMessage(to, name, webURL, token string) Message {
 		),
 	}
 }
+
+// TeamInviteMessage builds a team invitation email with a single-use accept link.
+func TeamInviteMessage(to, teamName, role, webURL, token string) Message {
+	base := strings.TrimRight(strings.TrimSpace(webURL), "/")
+	if base == "" {
+		base = "http://localhost:5173"
+	}
+	link := base + "/invites/accept?token=" + url.QueryEscape(token)
+	return Message{
+		To:      to,
+		Subject: fmt.Sprintf("You are invited to join %s", teamName),
+		TextBody: fmt.Sprintf(
+			"You have been invited to join %s as %s.\n\nAccept your invitation here (expires in 7 days):\n\n%s\n",
+			teamName, role, link,
+		),
+		HTMLBody: fmt.Sprintf(
+			`<p>You have been invited to join <strong>%s</strong> as <strong>%s</strong>.</p><p><a href="%s">Accept invitation</a> (expires in 7 days)</p>`,
+			html.EscapeString(teamName), html.EscapeString(role), html.EscapeString(link),
+		),
+	}
+}

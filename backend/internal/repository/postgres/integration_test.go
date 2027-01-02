@@ -50,7 +50,11 @@ func openIntegrationPool(t *testing.T) *pgxpool.Pool {
 			refresh_tokens,
 			oauth_auth_codes,
 			oauth_clients,
+			files,
+			team_invites,
+			team_members,
 			posts,
+			teams,
 			users
 		RESTART IDENTITY CASCADE
 	`)
@@ -67,6 +71,7 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
 	userRepo := pgrepo.NewUserRepository(pool)
+	teamRepo := pgrepo.NewTeamRepository(pool)
 	postRepo := pgrepo.NewPostRepository(pool)
 	oauthRepo := pgrepo.NewOAuthRepository(pool)
 	tokenRepo := pgrepo.NewRefreshTokenRepository(pool)
@@ -123,10 +128,30 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	}
 
 	// 2. PostRepository: Create, FindByID, List (search + published + pagination), Update, Delete
+	teamID := uuid.NewString()
+	if _, err := teamRepo.Create(ctx, domain.Team{
+		ID:         teamID,
+		Name:       "Integration Team",
+		Slug:       "integration-team-" + teamID[:8],
+		IsPersonal: true,
+		CreatedBy:  userID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}, domain.TeamMember{
+		TeamID:    teamID,
+		UserID:    userID,
+		Role:      domain.TeamRoleOwner,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create team: %v", err)
+	}
+	scope := domain.MustTeamScope(teamID)
 	post1ID := uuid.NewString()
 	post2ID := uuid.NewString()
-	_, err = postRepo.Create(ctx, domain.Post{
+	_, err = postRepo.Create(ctx, scope, domain.Post{
 		ID:        post1ID,
+		TeamID:    teamID,
 		Title:     "Go Clean Architecture",
 		Content:   "Real Postgres integration testing",
 		Published: true,
@@ -137,8 +162,9 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create post 1: %v", err)
 	}
-	_, err = postRepo.Create(ctx, domain.Post{
+	_, err = postRepo.Create(ctx, scope, domain.Post{
 		ID:        post2ID,
+		TeamID:    teamID,
 		Title:     "Draft Notes",
 		Content:   "Unpublished draft content",
 		Published: false,
@@ -156,7 +182,7 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 	}
 
 	pub := true
-	pubPosts, pubTotal, err := postRepo.List(ctx, domain.PostFilter{
+	pubPosts, pubTotal, err := postRepo.ListPublic(ctx, domain.PostFilter{
 		Limit:     10,
 		Offset:    0,
 		Published: &pub,
@@ -168,12 +194,12 @@ func TestPostgresRepositoriesEndToEnd(t *testing.T) {
 
 	foundPost.Title = "Go Clean Architecture v2"
 	foundPost.UpdatedAt = now.Add(2 * time.Second)
-	updatedPost, err := postRepo.Update(ctx, foundPost)
+	updatedPost, err := postRepo.Update(ctx, scope, foundPost)
 	if err != nil || updatedPost.Title != "Go Clean Architecture v2" {
 		t.Fatalf("Update post failed: post=%+v err=%v", updatedPost, err)
 	}
 
-	if err := postRepo.Delete(ctx, post2ID); err != nil {
+	if err := postRepo.Delete(ctx, scope, post2ID); err != nil {
 		t.Fatalf("Delete post 2: %v", err)
 	}
 	if _, err := postRepo.FindByID(ctx, post2ID); err == nil {
@@ -576,5 +602,118 @@ func TestPostgresAuthTokensIdentitiesAndSessions(t *testing.T) {
 	sessionsAfter, err := tokenRepo.ListActiveSessionsForUser(ctx, u.ID, now)
 	if err != nil || len(sessionsAfter) != 1 || sessionsAfter[0].FamilyID != f2 {
 		t.Fatalf("expected only f2 remaining, got %+v (err=%v)", sessionsAfter, err)
+	}
+}
+
+func TestPostgresTeamsFilesAndCrossTeamIsolation(t *testing.T) {
+	ctx := context.Background()
+	pool := openIntegrationPool(t)
+
+	userRepo := pgrepo.NewUserRepository(pool)
+	teamRepo := pgrepo.NewTeamRepository(pool)
+	postRepo := pgrepo.NewPostRepository(pool)
+	fileRepo := pgrepo.NewFileRepository(pool)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	uA, err := userRepo.Create(ctx, domain.User{
+		ID:           uuid.NewString(),
+		Email:        "teama-" + uuid.NewString()[:8] + "@example.com",
+		Name:         "Team A User",
+		Role:         domain.RoleMember,
+		PasswordHash: "hash",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	if err != nil {
+		t.Fatalf("create user A: %v", err)
+	}
+	uB, err := userRepo.Create(ctx, domain.User{
+		ID:           uuid.NewString(),
+		Email:        "teamb-" + uuid.NewString()[:8] + "@example.com",
+		Name:         "Team B User",
+		Role:         domain.RoleMember,
+		PasswordHash: "hash",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	if err != nil {
+		t.Fatalf("create user B: %v", err)
+	}
+
+	teamA, err := teamRepo.Create(ctx, domain.Team{
+		ID:         uuid.NewString(),
+		Name:       "Team A",
+		Slug:       "team-a-" + uuid.NewString()[:8],
+		IsPersonal: true,
+		CreatedBy:  uA.ID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}, domain.TeamMember{TeamID: "", UserID: uA.ID, Role: domain.TeamRoleOwner, CreatedAt: now, UpdatedAt: now})
+	if err != nil {
+		t.Fatalf("create team A: %v", err)
+	}
+	teamB, err := teamRepo.Create(ctx, domain.Team{
+		ID:         uuid.NewString(),
+		Name:       "Team B",
+		Slug:       "team-b-" + uuid.NewString()[:8],
+		IsPersonal: true,
+		CreatedBy:  uB.ID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}, domain.TeamMember{TeamID: "", UserID: uB.ID, Role: domain.TeamRoleOwner, CreatedAt: now, UpdatedAt: now})
+	if err != nil {
+		t.Fatalf("create team B: %v", err)
+	}
+
+	scopeA := domain.MustTeamScope(teamA.ID)
+	scopeB := domain.MustTeamScope(teamB.ID)
+
+	pA, err := postRepo.Create(ctx, scopeA, domain.Post{
+		ID:        uuid.NewString(),
+		TeamID:    teamA.ID,
+		Title:     "Team A Only",
+		Content:   "Private",
+		Published: false,
+		AuthorID:  uA.ID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("create post A: %v", err)
+	}
+
+	// Team B cannot read, list, update, or delete Team A's post.
+	if _, err := postRepo.FindByIDInTeam(ctx, scopeB, pA.ID); err == nil {
+		t.Fatal("expected FindByIDInTeam with Team B scope to fail for Team A post")
+	}
+	listB, totalB, err := postRepo.ListByTeam(ctx, scopeB, domain.PostFilter{Limit: 20})
+	if err != nil || totalB != 0 || len(listB) != 0 {
+		t.Fatalf("expected Team B list to be empty, got len=%d total=%d err=%v", len(listB), totalB, err)
+	}
+	if _, err := postRepo.Update(ctx, scopeB, pA); err == nil {
+		t.Fatal("expected cross-team Update to fail")
+	}
+	if err := postRepo.Delete(ctx, scopeB, pA.ID); err == nil {
+		t.Fatal("expected cross-team Delete to fail")
+	}
+
+	// Team-scoped file isolation
+	fA, err := fileRepo.Create(ctx, scopeA, domain.StoredFile{
+		ID:          uuid.NewString(),
+		TeamID:      teamA.ID,
+		OwnerID:     uA.ID,
+		Purpose:     "avatar",
+		StorageKey:  teamA.ID + "/avatar/" + uuid.NewString(),
+		ContentType: "image/png",
+		SizeBytes:   123,
+		Status:      domain.FileStatusPending,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatalf("create file A: %v", err)
+	}
+	if _, err := fileRepo.FindByID(ctx, scopeB, fA.ID); err == nil {
+		t.Fatal("expected cross-team file lookup to fail")
 	}
 }

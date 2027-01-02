@@ -15,6 +15,8 @@ import (
 	audituc "github.com/hgq287/hg-unified/backend/internal/usecase/audit"
 	authuc "github.com/hgq287/hg-unified/backend/internal/usecase/auth"
 	postuc "github.com/hgq287/hg-unified/backend/internal/usecase/post"
+	teamuc "github.com/hgq287/hg-unified/backend/internal/usecase/team"
+	uploaduc "github.com/hgq287/hg-unified/backend/internal/usecase/upload"
 	useruc "github.com/hgq287/hg-unified/backend/internal/usecase/user"
 	// +gen:feature-imports
 )
@@ -27,6 +29,8 @@ type handlers struct {
 	users       *useruc.Service
 	posts       *postuc.Service
 	audit       *audituc.Service
+	teams       *teamuc.Service
+	uploads     *uploaduc.Service
 	// +gen:feature-handler-fields
 	readyCheck  ReadinessCheck
 	mode        string
@@ -244,6 +248,7 @@ func (h *handlers) listPosts(w http.ResponseWriter, r *http.Request) {
 		Limit:  parseIntQuery(q.Get("limit"), 20),
 		Offset: parseIntQuery(q.Get("offset"), 0),
 		Search: q.Get("search"),
+		TeamID: q.Get("team"),
 	}
 	if rawPub := strings.TrimSpace(q.Get("published")); rawPub != "" {
 		b, err := strconv.ParseBool(rawPub)
@@ -279,7 +284,7 @@ func (h *handlers) listMyPosts(w http.ResponseWriter, r *http.Request) {
 		filter.Published = &b
 	}
 
-	posts, total, err := h.posts.ListMine(r.Context(), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), filter)
+	posts, total, err := h.posts.ListMine(r.Context(), TeamScopeFromContext(r.Context()), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), TeamRoleFromContext(r.Context()), filter)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -294,7 +299,7 @@ func (h *handlers) createPost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	created, err := h.posts.Create(r.Context(), UserIDFromContext(r.Context()), in)
+	created, err := h.posts.Create(r.Context(), TeamScopeFromContext(r.Context()), UserIDFromContext(r.Context()), in)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -303,7 +308,7 @@ func (h *handlers) createPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) getPost(w http.ResponseWriter, r *http.Request) {
-	p, err := h.posts.GetByIDForActor(r.Context(), r.PathValue("id"), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()))
+	p, err := h.posts.GetByIDForActor(r.Context(), r.PathValue("id"), UserIDFromContext(r.Context()), UserRoleFromContext(r.Context()), TeamScopeFromContext(r.Context()).TeamID(), TeamRoleFromContext(r.Context()))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -319,9 +324,11 @@ func (h *handlers) updatePost(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := h.posts.Update(
 		r.Context(),
+		TeamScopeFromContext(r.Context()),
+		r.PathValue("id"),
 		UserIDFromContext(r.Context()),
 		UserRoleFromContext(r.Context()),
-		r.PathValue("id"),
+		TeamRoleFromContext(r.Context()),
 		in,
 	)
 	if err != nil {
@@ -334,9 +341,11 @@ func (h *handlers) updatePost(w http.ResponseWriter, r *http.Request) {
 func (h *handlers) deletePost(w http.ResponseWriter, r *http.Request) {
 	if err := h.posts.Delete(
 		r.Context(),
+		TeamScopeFromContext(r.Context()),
+		r.PathValue("id"),
 		UserIDFromContext(r.Context()),
 		UserRoleFromContext(r.Context()),
-		r.PathValue("id"),
+		TeamRoleFromContext(r.Context()),
 	); err != nil {
 		writeError(w, r, err)
 		return

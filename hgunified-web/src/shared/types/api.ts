@@ -13,6 +13,14 @@ export type Session = Schemas["Session"];
 export type CreatePostRequest = Schemas["CreatePostRequest"];
 export type UpdatePostRequest = Schemas["UpdatePostRequest"];
 export type UpdateUserRequest = Schemas["UpdateUserRequest"];
+export type Team = Schemas["Team"];
+export type TeamMember = Schemas["TeamMember"];
+export type TeamMemberWithUser = Schemas["TeamMemberWithUser"];
+export type TeamInvite = Schemas["TeamInvite"];
+export type StoredFile = Schemas["StoredFile"];
+export type PresignedRequest = Schemas["PresignedRequest"];
+export type StartUploadPayload = Schemas["StartUploadResponse"]["data"];
+export type DownloadURLPayload = Schemas["DownloadURLResponse"]["data"];
 
 export interface AuthPayload {
   user: User;
